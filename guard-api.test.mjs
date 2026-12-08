@@ -518,6 +518,26 @@ test('a real tenant keeps its incident history when it is disconnected, unless a
   await edb.guardIncidents.remove('ginc_keep');
 });
 
+test('an IONOS mailbox can only point at an IONOS mail server, and only owners and admins connect one', async () => {
+  for (const server of ['127.0.0.1', 'localhost', 'imap.gmail.com', '169.254.169.254']) {
+    const refused = await request('/api/guard/connections', {
+      method: 'POST',
+      ...as(owner),
+      body: { provider: 'imap', email: 'faraz@example.test', password: 'not-a-real-password', server },
+    });
+    assert.equal(refused.status, 400, server);
+    assert.match(refused.json.error, /IONOS/);
+  }
+  const viewerTry = await request('/api/guard/connections', {
+    method: 'POST',
+    ...as(viewer),
+    body: { provider: 'imap', email: 'faraz@example.test', password: 'x', server: 'imap.ionos.co.uk' },
+  });
+  assert.equal(viewerTry.status, 403);
+  const listed = await request('/api/guard/connections', as(owner));
+  assert.ok(!listed.json.connections.some((c) => c.provider === 'imap'), 'nothing was saved');
+});
+
 test('a production server shows only real data: the demo is off unless the operator turns it on', async () => {
   const demoRequest = () =>
     request('/api/guard/connections', { method: 'POST', ...as(owner), body: { provider: 'simulation' } });

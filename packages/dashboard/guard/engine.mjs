@@ -14,6 +14,7 @@ export const AUTOPILOT_ACTIONS = Object.freeze([
   'disable-user',
   'remove-inbox-rule',
   'revoke-oauth-grant',
+  'quarantine-email',
   'block-ip',
   // On machines, carried out by the Guard agent.
   'kill-process',
@@ -42,7 +43,7 @@ const CONTAINS = new Set(['revoke-sessions', 'disable-user', 'remove-inbox-rule'
 
 // Whether what has been done so far actually stops each thing the incident found.
 export function containmentMet(incident, done) {
-  const did = (type, match = () => true) => done.some((a) => a.type === type && match(a.params || {}));
+  const did = (type, match = () => true) => done.some((a) => a.type === type && match(a.params || {}, a));
   const user = (a) => (p) => String(p.user || '').toLowerCase() === String(a.user || '').toLowerCase();
   for (const alert of incident.alerts || []) {
     if (alert.host?.id) {
@@ -84,6 +85,18 @@ export function containmentMet(incident, done) {
         break;
       case 'oauth-consent':
         if (!did('revoke-oauth-grant', (p) => p.clientId === alert.context?.clientId)) return false;
+        break;
+      case 'phishing-email':
+        // Contained once the email is out of the inbox; nobody's account was touched.
+        // The message reference is only unique within one mailbox, so the move must be on the same one.
+        if (
+          !did(
+            'quarantine-email',
+            (p, a) =>
+              p.message === alert.context?.message && (!alert.connectionId || a.connectionId === alert.connectionId),
+          )
+        )
+          return false;
         break;
       default:
         if (!alert.user || !did('revoke-sessions', user(alert))) return false;
@@ -161,10 +174,15 @@ export function createGuardEngine({
     const provider = providers[connection.provider];
     if (!provider) throw new Error(`Unknown provider ${connection.provider}`);
     const secret = connection.secretEnc ? decrypt(connection.secretEnc) : null;
-    const collected = await provider.collect(connection, secret, { state: connection.state || {}, now: now() });
     const orgDomains = new Set(
       [...(settings.domains || []), ...(connection.config?.domains || [])].map((d) => String(d).toLowerCase()),
     );
+    // A mail connector judges look-alikes and spoofing against every company domain, not just its own.
+    const collected = await provider.collect(connection, secret, {
+      state: connection.state || {},
+      now: now(),
+      orgDomains: [...orgDomains],
+    });
     const baselines = new Map(Object.entries(state.baselines));
     const result = detect(collected.events, {
       orgId: connection.orgId,

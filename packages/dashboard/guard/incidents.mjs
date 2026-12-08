@@ -73,6 +73,13 @@ export function recommendedActions(alerts) {
         params.path = alert.context.path;
         if (alert.context.sha256) params.sha256 = alert.context.sha256;
       }
+      if (spec.needs.includes('message')) {
+        if (!alert.context?.message) continue;
+        params.message = alert.context.message;
+        params.messageId = alert.context.messageId || null;
+        params.subject = alert.context.subject || null;
+        if (alert.user) params.mailbox = alert.user;
+      }
       if (spec.needs.includes('ruleName')) {
         if (!alert.context?.ruleName) continue;
         params.ruleName = alert.context.ruleName;

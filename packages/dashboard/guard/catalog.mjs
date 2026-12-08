@@ -6,6 +6,7 @@ export const maxSeverity = (a, b) => ((SEVERITY_RANK[b] ?? 0) > (SEVERITY_RANK[a
 
 export const MITRE = Object.freeze({
   T1078: { id: 'T1078.004', name: 'Valid Accounts: Cloud Accounts', tactic: 'Initial Access' },
+  T1566: { id: 'T1566', name: 'Phishing', tactic: 'Initial Access' },
   T1110_1: { id: 'T1110.001', name: 'Brute Force: Password Guessing', tactic: 'Credential Access' },
   T1110_3: { id: 'T1110.003', name: 'Brute Force: Password Spraying', tactic: 'Credential Access' },
   T1621: { id: 'T1621', name: 'Multi-Factor Authentication Request Generation', tactic: 'Credential Access' },
@@ -113,6 +114,12 @@ export const RULES = Object.freeze({
     kind: 'spray',
     mitre: ['T1110_3'],
     actions: ['block-ip'],
+  },
+  'phishing-email': {
+    title: 'Phishing email received',
+    kind: 'phishing',
+    mitre: ['T1566'],
+    actions: ['quarantine-email'],
   },
   'inbox-rule': {
     title: 'Suspicious inbox rule',
@@ -320,6 +327,14 @@ export const ACTIONS = Object.freeze({
     undo: 'restore-oauth-grant',
   },
   'restore-oauth-grant': { label: "Restore the app's access", needs: ['clientId'], reversible: false, internal: true },
+  'quarantine-email': {
+    label: 'Move the email to quarantine',
+    needs: ['message'],
+    reversible: true,
+    undo: 'restore-email',
+    note: 'Moves it out of the inbox into a "Guard quarantine" folder in the same mailbox. Nothing is deleted.',
+  },
+  'restore-email': { label: 'Move the email back to the inbox', needs: ['message'], reversible: false, internal: true },
   'block-ip': { label: 'Block the address', needs: ['ip'], reversible: true, undo: 'unblock-ip' },
   'unblock-ip': { label: 'Unblock the address', needs: ['ip'], reversible: false, internal: true },
   // Endpoint actions are commands the Guard agent carries out (channel 'agent'). They start as
@@ -489,6 +504,10 @@ export const PROVIDERS = Object.freeze({
   google: {
     label: 'Google Workspace',
     actions: ['revoke-sessions', 'force-password-reset', 'disable-user', 'enable-user', 'revoke-oauth-grant'],
+  },
+  imap: {
+    label: 'IONOS mailbox',
+    actions: ['quarantine-email', 'restore-email'],
   },
   simulation: {
     label: 'Demo tenant (simulated)',
