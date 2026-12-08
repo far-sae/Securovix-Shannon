@@ -7,6 +7,7 @@
 // Reads: new messages in INBOX. Each one is checked by mail-check.mjs; only a message that looks
 // like phishing becomes an event, carrying the sender, the subject and the reasons, never the
 // message itself. Acts: move a message to a "Guard quarantine" folder, and move it back (undo).
+import { createHash } from 'node:crypto';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { ProviderError } from './http.mjs';
@@ -171,8 +172,10 @@ export function createImapProvider({ clientFactory = (options) => new ImapFlow(o
       return { ok: checks.length > 0 && checks.every((c) => c.ok), checks, domains: connection.config.domains || [] };
     },
 
-    async collect(connection, secret, { state = {}, now = Date.now() } = {}) {
+    async collect(connection, secret, { state = {}, now = Date.now(), orgDomains = [] } = {}) {
       const { config } = connection;
+      // Look-alikes and spoofing are judged against every company domain, not just this mailbox's.
+      const domains = [...new Set([...(config.domains || []), ...orgDomains].map((x) => String(x).toLowerCase()))];
       const events = [];
       const errors = [];
       await withMailbox(config, secret, 'INBOX', async (client) => {
@@ -184,7 +187,7 @@ export function createImapProvider({ clientFactory = (options) => new ImapFlow(o
           uids = ((await client.search({ since: new Date(now - FIRST_LOOK_MS) }, { uid: true })) || []).sort(
             (a, b) => a - b,
           );
-          uids = uids.slice(-MAX_PER_SYNC);
+          uids = uids.slice(0, MAX_PER_SYNC); // oldest first; the rest follow on the next syncs
         } else {
           uids = ((await client.search({ uid: `${state.lastUid + 1}:*` }, { uid: true })) || [])
             .filter((uid) => uid > state.lastUid)
@@ -204,11 +207,15 @@ export function createImapProvider({ clientFactory = (options) => new ImapFlow(o
           state.checked = (state.checked || 0) + 1;
           try {
             const mail = await readMessage(message.source || Buffer.alloc(0));
-            const verdict = analyzeEmail({ ...mail, orgDomains: config.domains || [] });
+            const verdict = analyzeEmail({ ...mail, orgDomains: domains });
             if (!ALERT_RISKS.has(verdict.risk)) continue;
             const at = new Date(message.internalDate || now).getTime() || now;
             events.push({
-              id: `imap:${config.email}:${validity}:${message.uid}`,
+              // Known by Message-ID, so an email moved back after an undo (it gets a new UID) is not
+              // raised, and quarantined by Autopilot, all over again.
+              id: mail.messageId
+                ? `imap:${config.email}:mid:${createHash('sha256').update(mail.messageId).digest('hex').slice(0, 32)}`
+                : `imap:${config.email}:${validity}:${message.uid}`,
               type: 'mail.phishing',
               at,
               user: { email: config.email },
@@ -250,31 +257,49 @@ export function createImapProvider({ clientFactory = (options) => new ImapFlow(o
           return withMailbox(config, secret, 'INBOX', async (client) => {
             if (String(client.mailbox?.uidValidity ?? '') !== validity)
               throw new ProviderError('The inbox was renumbered since the alert. Move the email by hand.');
-            await ensureQuarantine(client, folder);
-            const moved = await client.messageMove(String(uid), folder, { uid: true });
-            if (!moved)
+            // A server answers OK to moving a message that is no longer there, so check first.
+            const present = (await client.search({ uid: String(uid) }, { uid: true })) || [];
+            if (!present.includes(uid))
               throw new ProviderError(
                 'The email is no longer in the inbox. It may have been moved or deleted already.',
               );
+            await ensureQuarantine(client, folder);
+            const moved = await client.messageMove(String(uid), folder, { uid: true });
+            if (!moved) throw new ProviderError('IONOS did not move the email. Try again, or move it by hand.');
             return {
               detail: `Moved "${params.subject || 'the email'}" out of ${config.email}'s inbox into "${folder}".`,
-              undo: { folder, uid: moved.uidMap?.get(uid) || null, messageId: params.messageId || null },
+              undo: {
+                folder,
+                uid: moved.uidMap?.get(uid) || null,
+                // A UID only means something together with the folder's UIDVALIDITY.
+                folderValidity: moved.uidValidity != null ? String(moved.uidValidity) : null,
+                messageId: params.messageId || null,
+              },
             };
           });
         }
-        case 'restore-email':
-          return withMailbox(config, secret, undo?.folder || folder, async (client) => {
-            let uid = Number(undo?.uid) || null;
+        case 'restore-email': {
+          const here = undo?.folder || folder;
+          return withMailbox(config, secret, here, async (client) => {
+            // Trust the stored UID only in the same folder (a deleted and recreated folder can give that
+            // UID to another email); otherwise find the email by its Message-ID.
+            let uid =
+              Number(undo?.uid) &&
+              undo?.folderValidity &&
+              String(client.mailbox?.uidValidity ?? '') === undo.folderValidity
+                ? Number(undo.uid)
+                : null;
+            if (uid && !((await client.search({ uid: String(uid) }, { uid: true })) || []).includes(uid)) uid = null;
             if (!uid && undo?.messageId) {
               const found = await client.search({ header: { 'message-id': undo.messageId } }, { uid: true });
               uid = (found || [])[0] || null;
             }
-            if (!uid)
-              throw new ProviderError(`Could not find the email in "${undo?.folder || folder}". Move it back by hand.`);
+            if (!uid) throw new ProviderError(`Could not find the email in "${here}". Move it back by hand.`);
             const moved = await client.messageMove(String(uid), 'INBOX', { uid: true });
-            if (!moved) throw new ProviderError(`The email is no longer in "${undo?.folder || folder}".`);
+            if (!moved) throw new ProviderError('IONOS did not move the email back. Try again, or move it by hand.');
             return { detail: `Moved "${params.subject || 'the email'}" back to ${config.email}'s inbox.` };
           });
+        }
         default:
           throw new ProviderError(`An IONOS mailbox cannot "${type}".`);
       }

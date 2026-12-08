@@ -102,6 +102,14 @@ function snapshot(event) {
   };
 }
 
+// Text an email sender chose (address, subject) is shown as code: a link or address in it then
+// never becomes clickable in an incident summary that also says not to click it.
+const asText = (value) =>
+  `\`${String(value || '')
+    .replace(/[`\r\n]/g, ' ')
+    .trim()
+    .slice(0, 150)}\``;
+
 function alertId(orgId, rule, key) {
   return `gal_${createHash('sha256').update(`${orgId}|${rule}|${key}`).digest('hex').slice(0, 24)}`;
 }
@@ -358,7 +366,7 @@ export function detect(events, state) {
           key: `${state.connectionId || ''}|${event.id}`,
           severity: mail.risk === 'critical' ? 'critical' : 'high',
           event,
-          explanation: `${who} received an email from ${mail.from || 'an unknown sender'}${mail.subject ? ` ("${mail.subject}")` : ''} that looks like phishing: ${reasons.slice(0, 3).join('; ') || 'several warning signs'}. Do not click its links, open its attachments or reply until it has been checked.`,
+          explanation: `${who} received an email from ${mail.from ? asText(mail.from) : 'an unknown sender'}${mail.subject ? ` with the subject ${asText(mail.subject)}` : ''} that looks like phishing: ${reasons.slice(0, 3).join('; ') || 'several warning signs'}. Do not click its links, open its attachments or reply until it has been checked.`,
           extra: {
             message: mail.message || null,
             messageId: mail.messageId || null,

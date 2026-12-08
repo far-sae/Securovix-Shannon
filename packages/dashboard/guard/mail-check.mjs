@@ -105,13 +105,10 @@ export function lookalikeOf(domain, orgDomains) {
 }
 
 /** Results from the first Authentication-Results header, the one the receiving server added. */
-export function authFailures(authResults) {
+export function authStatus(authResults) {
   const text = String(authResults || '').toLowerCase();
-  return {
-    spf: /\bspf=(fail|softfail)\b/.test(text),
-    dkim: /\bdkim=fail\b/.test(text),
-    dmarc: /\bdmarc=fail\b/.test(text),
-  };
+  const of = (method) => new RegExp(`\\b${method}=([a-z]+)`).exec(text)?.[1] || '';
+  return { spf: of('spf'), dkim: of('dkim'), dmarc: of('dmarc') };
 }
 
 const hostOf = (value) => {
@@ -125,12 +122,13 @@ const hostOf = (value) => {
 /** Links whose visible text names one website while the link goes to another. */
 export function mismatchedLinks(html) {
   const out = [];
-  const anchor = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]{0,300}?)<\/a>/gi;
+  // href may be double-quoted, single-quoted or unquoted.
+  const anchor = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))[^>]*>([\s\S]{0,300}?)<\/a>/gi;
   for (const match of String(html || '')
     .slice(0, 500_000)
     .matchAll(anchor)) {
-    const href = match[1].trim();
-    const shown = match[2]
+    const href = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    const shown = match[4]
       .replace(/<[^>]+>/g, ' ')
       .replace(/&amp;/g, '&')
       .replace(/\s+/g, ' ')
@@ -179,9 +177,12 @@ export function analyzeEmail({
   const senderDomain = addressDomain(sender);
   const own = [...new Set((orgDomains || []).map((d) => String(d).toLowerCase()).filter(Boolean))];
   const fromOwnDomain = own.some((d) => sameOrSubdomain(senderDomain, d));
-  const failed = authFailures(authResults);
+  const auth = authStatus(authResults);
+  const spfFailed = auth.spf === 'fail' || auth.spf === 'softfail';
+  // Forwarded mail can fail SPF yet pass DMARC through an aligned DKIM signature: that is no spoof.
+  const spoofed = auth.dmarc === 'fail' || (spfFailed && auth.dmarc !== 'pass' && auth.dkim !== 'pass');
 
-  if (fromOwnDomain && (failed.dmarc || failed.spf)) {
+  if (fromOwnDomain && spoofed) {
     add(
       'spoofed-own-domain',
       'Pretends to come from your own domain',
@@ -190,7 +191,7 @@ export function analyzeEmail({
       sender,
       `The message claims to be from ${senderDomain}, but the receiving mail server found it was not sent by a server allowed to send for that domain.`,
     );
-  } else if (failed.dmarc) {
+  } else if (auth.dmarc === 'fail') {
     add(
       'sender-not-verified',
       'Sender could not be verified',
@@ -199,7 +200,7 @@ export function analyzeEmail({
       sender,
       `The domain ${senderDomain || 'in the From address'} says its mail is checked, and this message failed that check (DMARC). It was probably not sent by them.`,
     );
-  } else if (failed.spf && failed.dkim) {
+  } else if (spfFailed && auth.dkim === 'fail' && auth.dmarc !== 'pass') {
     add(
       'sender-not-verified',
       'Sender could not be verified',
@@ -224,12 +225,13 @@ export function analyzeEmail({
   const shownAddress = String(fromName || '')
     .match(/[^\s<>"']+@[^\s<>"']+\.[a-z]{2,}/i)?.[0]
     ?.toLowerCase();
-  if (shownAddress && shownAddress !== sender && addressDomain(shownAddress) !== senderDomain)
+  // Any address in the name that is not the real sender, even at the same domain.
+  if (shownAddress && shownAddress !== sender)
     add(
       'display-name-spoof',
       'The name shows a different email address',
-      'high',
-      35,
+      addressDomain(shownAddress) === senderDomain ? 'medium' : 'high',
+      addressDomain(shownAddress) === senderDomain ? 20 : 35,
       `${fromName} <${sender}>`,
       `The sender's name shows ${shownAddress}, but the message really came from ${sender}.`,
     );

@@ -198,7 +198,7 @@ class FakeImap {
     const target = this.server.boxes[destination];
     const newUid = target.next++;
     target.messages.push({ ...message, uid: newUid });
-    return { path: this.mailbox.path, destination, uidMap: new Map([[uid, newUid]]) };
+    return { path: this.mailbox.path, destination, uidValidity: target.validity, uidMap: new Map([[uid, newUid]]) };
   }
   async logout() {}
 }
@@ -313,7 +313,15 @@ test('phishing becomes an alert; quarantine contains it, undo puts the email bac
   assert.match(done.detail, /Guard quarantine/);
   assert.equal(server.boxes.INBOX.messages.length, 1, 'the phishing email left the inbox');
   assert.equal(server.boxes[QUARANTINE_FOLDER].messages.length, 1);
-  assert.equal(containmentMet(incident, [{ type: 'quarantine-email', params: action.params }]), true);
+  assert.equal(
+    containmentMet(incident, [{ type: 'quarantine-email', params: action.params, connectionId: 'gcn_test' }]),
+    true,
+  );
+  assert.equal(
+    containmentMet(incident, [{ type: 'quarantine-email', params: action.params, connectionId: 'gcn_other' }]),
+    false,
+    'a move in another mailbox with the same message number does not count',
+  );
 
   const undone = await server.provider.act(connection(), secret, 'restore-email', action.params, done.undo);
   assert.match(undone.detail, /back to faraz@securovix\.com's inbox/);
@@ -343,4 +351,143 @@ test('the catalogue, Autopilot and the database all know about IONOS mailboxes',
     .at(-1);
   const allowed = [...rule.matchAll(/'([^']+)'/g)].map((m) => m[1]).sort();
   assert.deepEqual(allowed, Object.keys(PROVIDERS).sort());
+});
+
+// ---------- review follow-ups ----------
+
+test('forwarded mail that passes DMARC is not called a spoof of your own domain', () => {
+  const forwarded = analyzeEmail({
+    fromAddress: 'colleague@securovix.com',
+    subject: 'Notes from today',
+    text: 'Here are the notes.',
+    authResults:
+      'mx.ionos.co.uk; spf=fail smtp.mailfrom=forwarder.example; dkim=pass header.d=securovix.com; dmarc=pass',
+    orgDomains: ORG,
+  });
+  assert.ok(!forwarded.findings.some((f) => f.id === 'spoofed-own-domain' || f.id === 'sender-not-verified'));
+  const spoofed = analyzeEmail({
+    fromAddress: 'colleague@securovix.com',
+    subject: 'Notes',
+    text: 'Hi',
+    authResults: 'mx.ionos.co.uk; spf=fail; dkim=none; dmarc=none',
+    orgDomains: ORG,
+  });
+  assert.equal(spoofed.findings[0].id, 'spoofed-own-domain', 'SPF fail with nothing else passing is still a spoof');
+});
+
+test('links with unquoted addresses are checked, and a name showing another address at the same domain is noticed', () => {
+  assert.deepEqual(mismatchedLinks('<a href=https://evil.example/x>https://securovix.com</a>'), [
+    { shown: 'securovix.com', target: 'evil.example' },
+  ]);
+  const sameDomain = analyzeEmail({
+    fromAddress: 'newsletter@supplier.example',
+    fromName: 'finance@supplier.example',
+    subject: 'Statement',
+    text: 'Your statement.',
+    orgDomains: ORG,
+  });
+  const finding = sameDomain.findings.find((f) => f.id === 'display-name-spoof');
+  assert.equal(finding?.severity, 'medium');
+});
+
+test('a link in a phishing subject is shown as text, not as something to click', () => {
+  const { alerts } = detect(
+    [
+      {
+        id: 'imap:faraz@securovix.com:mid:abc',
+        type: 'mail.phishing',
+        at: NOW,
+        user: { email: 'faraz@securovix.com' },
+        mail: {
+          message: '1:9',
+          from: 'x@evil.example',
+          subject: 'Reset at https://evil.example/reset <https://evil.example>',
+          risk: 'high',
+          findings: [{ id: 'link-mismatch', title: 'A link goes somewhere other than it says' }],
+        },
+      },
+    ],
+    { orgId: 'org_test', connectionId: 'gcn_test' },
+  );
+  const text = alerts[0].explanation;
+  assert.match(text, /`x@evil\.example`/);
+  assert.match(text, /`Reset at https:\/\/evil\.example\/reset <https:\/\/evil\.example>`/, 'inside a code span');
+});
+
+test('an email moved back with Undo is not raised (and quarantined) again', async () => {
+  const server = fakeServer();
+  server.deliver(PHISH);
+  const first = await server.provider.collect(connection(), secret, { state: {}, now: NOW });
+  const detection = { orgId: 'org_test', connectionId: 'gcn_test', orgDomains: new Set(ORG), orgState: undefined };
+  const one = detect(first.events, detection);
+  assert.equal(one.alerts.length, 1);
+  const [action] = recommendedActions(one.alerts);
+  const done = await server.provider.act(connection(), secret, 'quarantine-email', action.params);
+  await server.provider.act(connection(), secret, 'restore-email', action.params, done.undo);
+  assert.equal(server.boxes.INBOX.messages[0].uid, 2, 'back in the inbox under a new number');
+  const again = await server.provider.collect(connection(), secret, { state: first.state, now: NOW });
+  assert.equal(again.events.length, 1, 'the connector sees it again');
+  assert.equal(again.events[0].id, first.events[0].id, 'but under the same identity');
+  assert.equal(detect(again.events, { ...detection, orgState: one.orgState }).alerts.length, 0, 'so no new alert');
+});
+
+test('a first look of more than 200 emails is worked through oldest first, nothing skipped', async () => {
+  const server = fakeServer();
+  server.deliver(PHISH, NOW - 2 * 24 * 60 * 60_000); // the oldest message in the window
+  for (let i = 0; i < 204; i += 1) server.deliver({ ...NORMAL, subject: `Message ${i}` });
+  const first = await server.provider.collect(connection(), secret, { state: {}, now: NOW });
+  assert.equal(first.state.checked, 200);
+  assert.equal(first.events.length, 1, 'the oldest message was checked');
+  const second = await server.provider.collect(connection(), secret, { state: first.state, now: NOW });
+  assert.equal(second.state.checked, 205, 'the rest followed');
+});
+
+test('company domains from Guard settings count, not just the mailbox domain', async () => {
+  const server = fakeServer();
+  server.deliver({
+    ...NORMAL,
+    from: 'billing@securovix-support.com',
+    subject: 'Invoice',
+    text: 'See attached.',
+    attachment: 'invoice.html',
+  });
+  const mailbox = connection({
+    config: validateImap({ email: 'faraz@other-company.example', password: 'mailbox-password' }).config,
+  });
+  const without = await server.provider.collect(mailbox, secret, { state: {}, now: NOW });
+  const withDomains = await server.provider.collect(mailbox, secret, { state: {}, now: NOW, orgDomains: ORG });
+  assert.ok(withDomains.events[0].mail.findings.some((f) => f.id === 'lookalike-domain'));
+  assert.ok(!(without.events[0]?.mail.findings || []).some((f) => f.id === 'lookalike-domain'));
+});
+
+test('quarantine refuses an email that is already gone; undo finds the email even if the folder was recreated', async () => {
+  const server = fakeServer();
+  server.deliver(PHISH);
+  server.deliver(PHISH);
+  const { events } = await server.provider.collect(connection(), secret, { state: {}, now: NOW });
+  const [first, second] = recommendedActions(
+    detect(events, { orgId: 'o', connectionId: 'gcn_test', orgDomains: new Set(ORG) }).alerts,
+  );
+  server.boxes.INBOX.messages = server.boxes.INBOX.messages.filter((m) => m.uid !== 1); // the user deleted it
+  await assert.rejects(
+    server.provider.act(connection(), secret, 'quarantine-email', first.params),
+    /no longer in the inbox/,
+  );
+
+  const done = await server.provider.act(connection(), secret, 'quarantine-email', second.params);
+  assert.equal(done.undo.folderValidity, '7');
+  // The quarantine folder is deleted and recreated; another email now has the stored UID.
+  const box = server.boxes[QUARANTINE_FOLDER];
+  box.validity = 8n;
+  box.messages = [
+    { ...box.messages[0], uid: 5 },
+    { uid: done.undo.uid, date: NOW, source: Buffer.from('x'), messageId: '<other@test>' },
+  ];
+  await server.provider.act(connection(), secret, 'restore-email', second.params, done.undo);
+  assert.deepEqual(
+    box.messages.map((m) => m.messageId),
+    ['<other@test>'],
+    'the unrelated email stayed put',
+  );
+  assert.equal(server.boxes.INBOX.messages.length, 1, 'the phishing email is back, found by Message-ID');
 });
