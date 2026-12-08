@@ -236,6 +236,7 @@ import { registerEndpointRoutes } from './guard/endpoint-routes.mjs';
 import { createEndpointService } from './guard/endpoint.mjs';
 import { createGuardEngine } from './guard/engine.mjs';
 import { createGoogleProvider } from './guard/google.mjs';
+import { createImapProvider } from './guard/imap.mjs';
 import { loadBadIps } from './guard/intel.mjs';
 import { createMicrosoftProvider } from './guard/microsoft.mjs';
 import { registerGuardRoutes } from './guard/routes.mjs';
@@ -7474,6 +7475,7 @@ app.post('/api/defender/digest/send', async (req, res) => {
 const GUARD_PROVIDERS = {
   microsoft: createMicrosoftProvider(),
   google: createGoogleProvider(),
+  imap: createImapProvider(),
   simulation: createSimulationProvider(),
 };
 const GUARD_STORE = {

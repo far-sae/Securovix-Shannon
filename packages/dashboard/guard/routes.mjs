@@ -304,8 +304,8 @@ export function registerGuardRoutes(app, deps) {
     if (!providers[provider])
       return res.status(400).json({
         error: demoAllowed()
-          ? 'Choose Microsoft 365, Google Workspace or the demo tenant.'
-          : 'Choose Microsoft 365 or Google Workspace.',
+          ? 'Choose Microsoft 365, Google Workspace, an IONOS mailbox or the demo tenant.'
+          : 'Choose Microsoft 365, Google Workspace or an IONOS mailbox.',
       });
     const existing = await engine.listConnections(ctx.org.id);
     if (existing.length >= 10)

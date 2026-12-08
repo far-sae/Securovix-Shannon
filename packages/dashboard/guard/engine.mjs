@@ -14,6 +14,7 @@ export const AUTOPILOT_ACTIONS = Object.freeze([
   'disable-user',
   'remove-inbox-rule',
   'revoke-oauth-grant',
+  'quarantine-email',
   'block-ip',
   // On machines, carried out by the Guard agent.
   'kill-process',
@@ -84,6 +85,10 @@ export function containmentMet(incident, done) {
         break;
       case 'oauth-consent':
         if (!did('revoke-oauth-grant', (p) => p.clientId === alert.context?.clientId)) return false;
+        break;
+      case 'phishing-email':
+        // Contained once the email is out of the inbox; nobody's account was touched.
+        if (!did('quarantine-email', (p) => p.message === alert.context?.message)) return false;
         break;
       default:
         if (!alert.user || !did('revoke-sessions', user(alert))) return false;

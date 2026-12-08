@@ -351,6 +351,24 @@ export function detect(events, state) {
         });
         break;
       }
+      case 'mail.phishing': {
+        const mail = event.mail || {};
+        const reasons = (mail.findings || []).map((f) => String(f.title || '').toLowerCase()).filter(Boolean);
+        raise('phishing-email', {
+          key: `${state.connectionId || ''}|${event.id}`,
+          severity: mail.risk === 'critical' ? 'critical' : 'high',
+          event,
+          explanation: `${who} received an email from ${mail.from || 'an unknown sender'}${mail.subject ? ` ("${mail.subject}")` : ''} that looks like phishing: ${reasons.slice(0, 3).join('; ') || 'several warning signs'}. Do not click its links, open its attachments or reply until it has been checked.`,
+          extra: {
+            message: mail.message || null,
+            messageId: mail.messageId || null,
+            subject: mail.subject || null,
+            from: mail.from || null,
+            findings: (mail.findings || []).slice(0, 6),
+          },
+        });
+        break;
+      }
       case 'forwarding.set': {
         const to = String(event.target?.to || '').toLowerCase();
         if (!to || !isExternal(to, orgDomains)) break;
