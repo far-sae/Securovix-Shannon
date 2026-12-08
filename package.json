@@ -39,6 +39,7 @@
       "@grpc/grpc-js": "^1.14.5",
       "baseline-browser-mapping": "^2.11.0",
       "browserslist": "^4.29.0",
+      "cross-spawn": "^7.1.2",
       "fast-uri": "^3.1.9",
       "nanoid": "^3.3.18",
       "postcss": "^8.5.18",
