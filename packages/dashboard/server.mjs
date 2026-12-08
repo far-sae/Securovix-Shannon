@@ -869,7 +869,8 @@ const PUBLIC_API = new Set([
 ]);
 app.use('/api', async (req, res, next) => {
   try {
-    await refreshDbIfStale(Number(process.env.SHANNON_CACHE_REFRESH_MS || 5000));
+    // Every 30 s at most: each refresh reads the users, memberships and settings tables.
+    await refreshDbIfStale(Number(process.env.SHANNON_CACHE_REFRESH_MS || 30_000));
   } catch (error) {
     return res.status(503).json({ error: `Database refresh failed: ${error.message}` });
   }
