@@ -20,6 +20,33 @@ export function knownLink(text, html, links) {
   return null;
 }
 
+/** An <input> whose own type attribute is "password" (not data-type, not text inside a value). */
+export function hasPasswordField(html) {
+  for (const tag of String(html || '')
+    .slice(0, 500_000)
+    .matchAll(/<input\b([^>]{0,1000})>/gi)) {
+    for (const attr of tag[1].matchAll(/(?:^|\s)([^\s"'=<>/]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g)) {
+      if (attr[1].toLowerCase() !== 'type') continue;
+      if (
+        attr[2]
+          .replace(/^["']|["']$/g, '')
+          .trim()
+          .toLowerCase() === 'password'
+      )
+        return true;
+      break; // the first type attribute is the one a browser uses
+    }
+  }
+  return false;
+}
+
+/** The form Personal Shield and the sandbox use for a link typed without a scheme. */
+export function linkForLookup(link) {
+  const value = String(link || '').trim();
+  if (!value) return '';
+  return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`;
+}
+
 const RISK = (score) => (score >= 70 ? 'critical' : score >= 45 ? 'high' : score >= 20 ? 'medium' : 'low');
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 
@@ -199,7 +226,7 @@ export function analyzeEmail({
       hit,
       'This exact address matches a malicious link previously analysed for your organization.',
     );
-  if (/<input\b[^>]{0,1000}\btype\s*=\s*["']?password\b/i.test(html))
+  if (hasPasswordField(html))
     add(
       'password-form',
       'Password field inside the message',

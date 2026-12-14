@@ -58,6 +58,41 @@ test('network monitoring learns services on separate days and still catches larg
   assert.ok(!JSON.stringify(state).includes('10.0.1.'));
 });
 
+test('open connections reported again every hour are not new connections and raise nothing', () => {
+  const state = { hosts: {} };
+  const report = (at, i) => ({ host, type: 'net.connect', at, detail: { ip: `10.0.2.${i + 1}`, port: 445 } });
+  // Eight file shares opened half an hour apart during a working day, and the agent re-reporting
+  // every share that is open once an hour, in the order the agent sends them.
+  const opensAt = (i) => T0 + i * 30 * 60_000;
+  const events = Array.from({ length: 8 }, (_, i) => report(opensAt(i), i));
+  for (let hour = 1; hour < 12; hour++)
+    for (let i = 0; i < 8; i++)
+      if (opensAt(i) <= T0 + hour * 3600_000) events.push(report(T0 + hour * 3600_000 + i, i));
+  events.sort((a, b) => a.at - b.at);
+  // Fed in one-hour batches, the way check-ins arrive.
+  for (let hour = 0; hour < 12; hour++) {
+    const batch = events.filter((e) => e.at >= T0 + hour * 3600_000 && e.at < T0 + (hour + 1) * 3600_000);
+    assert.deepEqual(rules(batch, state), [], `hour ${hour}`);
+  }
+});
+
+test('familiar peers stay known when they report together with others', () => {
+  const state = { hosts: {} };
+  for (let day = 0; day < 35; day++)
+    run(
+      Array.from({ length: 8 }, (_, i) => ({
+        host,
+        type: 'net.connect',
+        at: T0 + day * 86400000 + i,
+        detail: { ip: `10.0.3.${i + 1}`, port: 445 },
+      })),
+      state,
+    );
+  const peers = state.hosts[host.id].network.peers;
+  assert.equal(peers.length, 8, 'none of the eight expired after 30 days');
+  assert.ok(peers.every((p) => p.days === 3));
+});
+
 test('ransomware preparation: shadow copies and recovery, including caret-obfuscated commands', () => {
   for (const cmd of [
     'vssadmin.exe Delete Shadows /All /Quiet',

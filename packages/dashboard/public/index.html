@@ -2141,7 +2141,10 @@ function shieldReport(x){
     ${(x.signatures||[]).map(s=>'<p>'+H(s.name)+' — '+H(s.description)+'</p>').join('')}
     <p class="sec-fine">${x.status==='analyzing'?'Guard checks for the report every two minutes. You can return to Recent analyses later.':x.verdict==='malicious'?'Avoid this item and review any machines or accounts that interacted with it.':'A sandbox can miss threats. Verify the source before opening anything.'}</p></div>`;
 }
+// Only the most recently started check may write its result: an older reply never replaces a newer one.
+let PS_RUN=0;
 async function shieldSubmit(kind,button){
+  const run=++PS_RUN;
   const file=$('ps-file').files[0],link=$('ps-link').value.trim(),isUrl=kind==='url',inspect=kind==='inspect';
   const result=$('ps-result'),panel=document.createElement('div');
   panel.className='sec-card shield-report';
@@ -2154,6 +2157,7 @@ async function shieldSubmit(kind,button){
     const email=inspect&&/\.eml$/i.test(file.name);
     const input=isUrl?{method:'POST',body:JSON.stringify({url:link})}:{method:'POST',headers:{'content-type':'application/octet-stream',...(!inspect?{'x-file-name':encodeURIComponent(file.name)}:{})},body:file};
     const r=await api(inspect?'/guard/inspect'+(email?'?email=1':''):'/guard/samples',input);
+    if(run!==PS_RUN||!panel.isConnected)return;
     if(inspect){
       const av=r.antivirus||{};
       const scan=({detected:'ClamAV detected a threat',no_match:'ClamAV found no signature match',disabled:'ClamAV not configured',incomplete:'ClamAV scan incomplete',busy:'ClamAV busy. Retry shortly.'})[av.status]||'ClamAV status unavailable';
@@ -2175,23 +2179,24 @@ async function shieldSubmit(kind,button){
       },15000);
     };
     show(r.sample);
-  }catch(e){panel.textContent='Check incomplete. '+e.message}
+  }catch(e){if(run===PS_RUN&&panel.isConnected)panel.textContent='Check incomplete. '+e.message}
   finally{button.disabled=false}
 }
 
 async function personalShieldAnalyze(){
-  const button=$('ps-analyze'),resultBox=$('ps-result');
+  const button=$('ps-analyze'),resultBox=$('ps-result'),run=++PS_RUN;
   const message=$('ps-message')?.value||'',link=$('ps-link')?.value||'';
   if(!message.trim()&&!link.trim()){resultBox.innerHTML='<div class="sec-card" style="color:var(--ylw)">Paste a suspicious message or link first.</div>';return}
   button.disabled=true;button.innerHTML='<span class="sp"></span> Analyzing safely…';
   try{
     const response=await api('/personal-shield/analyze',{method:'POST',body:JSON.stringify({message,link})});
+    if(run!==PS_RUN)return;
     const r=response.result||{},tone=r.risk==='critical'||r.risk==='high'?'danger':r.risk==='medium'?'warn':'good';
     const findings=(r.findings||[]).map(f=>`<article class="risk-card ${f.severity==='critical'?'crit':f.severity==='high'?'high':f.severity==='medium'?'med':'low'}"><div class="risk-card-h"><span class="risk-card-cat">${H(f.id)}</span>${sevBadge(f.severity)}</div><div class="risk-card-name">${H(f.title)}</div><p style="font-size:12px;color:var(--t2);line-height:1.55;margin-bottom:8px">${H(f.explanation)}</p>${f.evidence?`<div class="sec-fine"><b>Evidence:</b> ${H(f.evidence)}</div>`:''}</article>`).join('');
     resultBox.innerHTML=`${r.indicatorsAvailable===false?'<p class="sec-fine">Guard fingerprints unavailable. Text checks only.</p>':''}<div class="sec-kpis shield-kpis"><div class="sec-kpi ${tone}"><span>Risk level</span><strong>${H(r.risk||'unknown')}</strong><small>deterministic triage, not a guarantee</small></div><div class="sec-kpi"><span>Risk score</span><strong>${Number(r.score||0)}/100</strong><small>explainable warning weights</small></div><div class="sec-kpi"><span>Links opened</span><strong>0</strong><small>${Number(r.analyzedLinks||0)} link${Number(r.analyzedLinks||0)===1?'':'s'} inspected as text only</small></div></div>
       ${findings?`<div class="risk-grid">${findings}</div>`:`<div class="sec-card"><div class="sec-card-head"><h2>${ico('shield-check',{cls:'ico-sm'})} No strong deterministic warning found</h2></div><p class="sec-fine">This does not prove the content is safe. Verify unexpected requests independently before sharing information or taking irreversible action.</p></div>`}
       <section class="sec-card" style="margin-top:16px"><div class="sec-card-head"><h2>${ico('list',{cls:'ico-sm'})} Recommended next actions</h2></div><ol style="padding-left:20px;color:var(--t1);line-height:1.7">${(r.actions||[]).map(action=>`<li>${H(action)}</li>`).join('')}</ol></section>`;
-  }catch(error){resultBox.innerHTML=`<div class="sec-card" style="color:var(--red)">${H(error.detail||error.message||'Analysis failed.')}</div>`}
+  }catch(error){if(run===PS_RUN)resultBox.innerHTML=`<div class="sec-card" style="color:var(--red)">${H(error.detail||error.message||'Analysis failed.')}</div>`}
   finally{button.disabled=false;button.innerHTML=`${ico('shield-check',{cls:'ico-sm'})} Check for phishing`}
 }
 

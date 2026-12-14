@@ -186,8 +186,10 @@ export async function initDb() {
       // Non-fatal: agent-run history table may not exist yet. A failed re-read keeps what is loaded.
       if (!_runsHydratedAt || Date.now() - _runsHydratedAt >= RUNS_REFRESH_MS) {
         let runRows = null;
+        let loaded = false;
         try {
           runRows = await sb('/shannon_agent_runs?select=*&order=created_at.desc&limit=1000');
+          loaded = true;
         } catch (e) {
           console.warn('[db] agent_runs hydrate skipped (run the migration?):', e.message);
           if (!_runsHydratedAt) runRows = [];
@@ -204,7 +206,8 @@ export async function initDb() {
               leads: r.leads || [],
             });
           }
-          _runsHydratedAt = Date.now();
+          // A failed first read is tried again on the next refresh, not an hour later.
+          _runsHydratedAt = loaded ? Date.now() : 0;
         }
       }
       // Non-fatal: monitors table may not exist yet.

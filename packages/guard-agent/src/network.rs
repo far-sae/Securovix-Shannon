@@ -62,20 +62,18 @@ fn snapshot() -> Option<BTreeSet<SocketAddr>> {
     if !ok {
         return None;
     }
-    Some(output.lines().filter_map(windows_peer).take(1024).collect())
+    // De-duplicate before limiting, so many sockets to one peer cannot hide other peers.
+    let peers: BTreeSet<SocketAddr> = output.lines().filter_map(windows_peer).collect();
+    Some(peers.into_iter().take(1024).collect())
 }
 
 #[cfg(target_os = "linux")]
 fn snapshot() -> Option<BTreeSet<SocketAddr>> {
     let tcp = std::fs::read_to_string("/proc/net/tcp").ok()?;
     let tcp6 = std::fs::read_to_string("/proc/net/tcp6").unwrap_or_default();
-    Some(
-        tcp.lines()
-            .chain(tcp6.lines())
-            .filter_map(linux_peer)
-            .take(1024)
-            .collect(),
-    )
+    // De-duplicate before limiting, so many IPv4 sockets to one peer cannot hide IPv6 peers.
+    let peers: BTreeSet<SocketAddr> = tcp.lines().chain(tcp6.lines()).filter_map(linux_peer).collect();
+    Some(peers.into_iter().take(1024).collect())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

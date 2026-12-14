@@ -991,6 +991,18 @@ function observeConnection(host, event, raise) {
   net.peers = net.peers.filter((p) => at - p.last < 30 * day);
   const known = net.peers.find((p) => p.key === key && p.port === port);
   const familiar = known?.days >= 3;
+  // The agent reports every open connection again once an hour. A peer seen in the last two hours
+  // is a session that was already open: it keeps Guard's knowledge fresh but is not a new connection
+  // and never counts towards a burst (eight ordinary file shares must not alert every hour).
+  const continuing = !!known && at - known.last < 2 * 60 * MIN;
+  if (known) {
+    if (Math.floor(at / day) > Math.floor(known.last / day)) known.days = Math.min(3, known.days + 1);
+    known.last = at;
+  } else {
+    net.peers.push({ key, port, last: at, days: 1 });
+    if (net.peers.length > 256) net.peers.shift();
+  }
+  if (continuing) return;
   net.recent = net.recent.filter((p) => at - p.at < 5 * MIN && !(p.key === key && p.port === port));
   net.recent.push({ key, port, at, familiar });
   if (net.recent.length > 256) net.recent.shift();
@@ -1007,14 +1019,6 @@ function observeConnection(host, event, raise) {
         context: { ip: address, port, destinations: recent.length, unusual, path: null },
       });
     }
-    return;
-  }
-  if (known) {
-    if (Math.floor(at / day) > Math.floor(known.last / day)) known.days = Math.min(3, known.days + 1);
-    known.last = at;
-  } else {
-    net.peers.push({ key, port, last: at, days: 1 });
-    if (net.peers.length > 256) net.peers.shift();
   }
 }
 

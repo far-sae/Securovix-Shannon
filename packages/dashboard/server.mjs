@@ -238,7 +238,7 @@ import { createGuardEngine } from './guard/engine.mjs';
 import { createGoogleProvider } from './guard/google.mjs';
 import { createImapProvider } from './guard/imap.mjs';
 import { loadBadIps } from './guard/intel.mjs';
-import { knownLink } from './guard/mail-check.mjs';
+import { knownLink, linkForLookup } from './guard/mail-check.mjs';
 import { createMicrosoftProvider } from './guard/microsoft.mjs';
 import { registerGuardRoutes } from './guard/routes.mjs';
 import { createCapeClient } from './guard/sandbox.mjs';
@@ -3011,7 +3011,8 @@ app.post('/api/personal-shield/analyze', async (req, res) => {
   const result = analyzePersonalThreat({
     message,
     link,
-    knownMaliciousHost: knownLink(message, link, indicators?.links),
+    // A link typed without a scheme is matched the way the sandbox stored it (https://…).
+    knownMaliciousHost: knownLink(message, linkForLookup(link), indicators?.links),
   });
   result.indicatorsAvailable = !!indicators;
   audit(ctx, 'personal_shield.analyzed', 'personal-threat', null, {

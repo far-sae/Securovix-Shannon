@@ -491,3 +491,25 @@ test('quarantine refuses an email that is already gone; undo finds the email eve
   );
   assert.equal(server.boxes.INBOX.messages.length, 1, 'the phishing email is back, found by Message-ID');
 });
+
+// ---------- PR #15 review follow-ups ----------
+
+test('only a real type="password" input counts as a password form', async () => {
+  const { hasPasswordField, linkForLookup } = await import('./packages/dashboard/guard/mail-check.mjs');
+  for (const html of [
+    '<form><input type="password" name="p"></form>',
+    "<input name=p TYPE='Password'>",
+    '<input type=password>',
+  ])
+    assert.equal(hasPasswordField(html), true, html);
+  for (const html of [
+    '<input data-type="password" type="text">',
+    '<input type="text" value="type=password">',
+    '<input type="hidden" name="password">',
+    '<p>type="password"</p>',
+  ])
+    assert.equal(hasPasswordField(html), false, html);
+  assert.equal(linkForLookup('evil.example/path'), 'https://evil.example/path');
+  assert.equal(linkForLookup('http://evil.example/'), 'http://evil.example/');
+  assert.equal(linkForLookup('  '), '');
+});
