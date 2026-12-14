@@ -10,6 +10,7 @@ builds on a Mac or in CI (`.github/workflows/guard-agent.yml`).
 | Processes | New processes every 2 s with command line, parent chain, user and SHA-256 of the program. On Windows with Sysmon installed it reads Sysmon instead, which also catches programs that run for under a second and any process opening LSASS. |
 | Autostart | New Run keys, services, scheduled tasks and Startup-folder files (Windows); every job of a cron file, systemd units, shell profiles, `/etc/ld.so.preload` and autostart entries (Linux); launch agents (macOS). Each new entry is sent with what it runs, who signed the program (Windows), where a Store app shortcut really points, and which package owns the file (Linux), so the server can tell installed software from something worth a look. |
 | Logons | Remote Desktop logons from the Windows Security log, for the "one address into many machines" rule. |
+| Network | Starting with 0.1.3, Windows and Linux agents sample established TCP connections to SSH, SMB, RDP and WinRM every ten seconds. The agent reports the remote address and port when a connection first appears and refreshes long connections hourly. It collects no packets. |
 | Ransomware | Watches document folders (Documents, Desktop, Downloads, Pictures of every profile, plus any extra folders in the policy) and plants two hidden decoy files in each. Signals: a decoy is rewritten, renamed or deleted (a decoy whose attributes were merely touched by a backup or antivirus scan is ignored); 20 documents renamed to an unfamiliar or added extension (`report.docx.locked`), whatever the extension; 30 documents rewritten with encrypted-looking content (high entropy, or a .docx/.pdf/.jpg whose header no longer matches). Only file types whose normal content is known count, and tool folders (`.git`, `node_modules`, caches) are skipped, so a git checkout, a package install, photos renamed from .jpeg to .jpg or downloads finishing do not look like ransomware. |
 | Local stop | On a decoy hit, or renames backed by encrypted writes, the agent stops the program on the spot, but only one it can name with confidence: started in the last 30 minutes AND running from a user-writable folder (Downloads, Temp, AppData\Roaming, Public, ProgramData, /tmp). Installed applications are never stopped automatically. Otherwise it reports and the server recommends isolating the machine. |
 | Known malware | Hashes the sandbox proved malicious (shared across every customer) are stopped and quarantined when they run. |
@@ -25,6 +26,17 @@ never edited. Isolation needs `nft` (the `nftables` package). macOS isolation is
 yet and reports a failure rather than pretending.
 
 ## Install
+
+Use **Guard → Office coverage** to compare online computers with the number reporting network observations.
+Update older agents using the enrollment command below. Administrators can switch monitoring off in
+**Protection settings**. It is on by default. The monitor sees only the local machine's connections.
+Short connections between snapshots and traffic between other devices can be missed.
+
+Guard learns a separate baseline for each machine and service. A destination becomes familiar after
+observations on three distinct UTC days and expires after 30 days of inactivity. Guard keeps up to
+256 destination fingerprints per host. A burst reaching four unfamiliar or eight total addresses
+on one service within five minutes raises a review alert. The alert includes the latest address.
+This rule has no automatic isolation action. Check planned backups and administration first.
 
 On the Guard page, **Add a machine** shows one command per platform, already filled in with the
 server address, the checksum of that server's build and an enrollment token:

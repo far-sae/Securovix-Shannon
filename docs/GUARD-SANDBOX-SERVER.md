@@ -307,15 +307,59 @@ The CAPE web page itself is not published. To look at it, tunnel it to your PC
 
 ## 7. Connect Guard
 
-Three settings on the Dashboard service (Railway, Variables):
+Apply `supabase/migrations/20261214120000_guard_sample_kind.sql` before deploying to Supabase.
+The local JSON database needs no migration. Configure the dashboard service with the following variables.
 
 | Name | Value |
 |---|---|
 | `SHANNON_CAPE_URL` | `https://cape.yourdomain.com` |
 | `SHANNON_CAPE_TOKEN` | the token from step 5 |
 | `SHANNON_CAPE_TIMEOUT_SEC` | leave unset (180 seconds per file) |
+| `SHANNON_CAPE_URL_ANALYSIS` | leave unset until the guest network is isolated, then set to `1` for public links |
 
-After the Dashboard restarts, the Guard page shows **Malware sandbox · connected**. Then:
+After the dashboard restarts, **Guard** shows the configuration. A completed test confirms connectivity.
+
+For link checks enable the authenticated `[urlcreate]` API in CAPE and configure a disposable
+browser guest. Enforce egress controls **outside the guest**. Deny access to the office LAN, other
+tenants, host and management interfaces, private addresses, metadata services and internal DNS.
+Apply the same restrictions after DNS changes and redirects. Restrict access to CAPE's API
+to trusted dashboard servers. If these controls are unavailable, leave link analysis disabled.
+Guard submits the URL to the [CAPE URL task API](https://github.com/kevoreilly/CAPEv2/blob/master/web/apiv2/views.py)
+after public-address checks. The dashboard does not fetch the page.
+
+### Personal Shield
+
+Open **Guard → Check a file, email or link**. Responders can submit files up to 32 MB
+or public HTTP(S) links to CAPE. The full contents or URL leave the dashboard for CAPE.
+Use only material approved for the analysis server. Avoid sign-in links or links containing secrets.
+Guard records the file name or URL host, fingerprint, timestamps and findings. CAPE has its own
+retention policy. The dashboard polls for reports during Guard sync. Leave sync enabled.
+Missing, failed or mismatched reports provide no clearance. A completed check can still miss threats.
+
+Manual submissions teach only the submitting organization. Its last 500 malicious fingerprints
+are available to Shield and IONOS mail checks. File hashes also reach that organization's agents.
+Link fingerprints never enter the executable blocklist. Exact matches can miss changed links,
+modified files and truncated messages. IONOS inspects the first 512 KB of each message.
+Microsoft and Google integrations monitor account events without scanning inbox contents.
+
+### Local signature checks
+
+With Docker Desktop running, use `npm run dashboard:office` from the repository root.
+The local dashboard listens on loopback and uses the local account store in `~/.shannon`.
+For office agents use a trusted HTTPS
+dashboard reachable from each PC. A localhost address works only on the same PC.
+
+**Check file** compares hashes and streams the file to a network-disabled
+[ClamAV container](https://docs.clamav.net/manual/Installing/Docker.html) for a signature scan.
+For .eml files up to 5 MB it also examines mail headers, links, attachment names and fingerprints.
+The scanner runs without host file mounts or host network access. Never give a hosted dashboard
+access to a Docker socket. The ordinary dashboard command leaves this local integration disabled.
+
+The container uses the signatures bundled in its image. Refresh regularly with
+`docker compose -f docker-compose.guard-av.yml up -d --pull always --wait`.
+Stop it with `docker compose -f docker-compose.guard-av.yml down`.
+
+### Agent submissions
 
 - Under **Protection settings**, "Send unknown programs started from Downloads/Temp to the
   sandbox" can be ticked. It is off until a sandbox is connected.
@@ -323,7 +367,7 @@ After the Dashboard restarts, the Guard page shows **Malware sandbox · connecte
   start a harmless downloaded program on a machine with the agent. The file appears in the
   sandbox list as "analyzing", then with a verdict a few minutes later.
 
-## What it does once connected
+## What agent submissions do once connected
 
 - Programs started from Downloads or Temp folders that Guard has not seen before are uploaded
   (up to 32 MB) and analysed. The agent does not wait for the verdict; the program keeps

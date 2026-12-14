@@ -14,6 +14,7 @@ mod api;
 mod config;
 mod event;
 mod filemon;
+mod network;
 mod persistence;
 mod procmon;
 mod ransomware;

@@ -32,6 +32,67 @@ const rules = (events, extra) => run(events, extra).alerts.map((a) => a.rule);
 
 // ---------- detection ----------
 
+test('network monitoring learns services on separate days and still catches large bursts', () => {
+  const burst = (day, count, spacing = 1000) =>
+    Array.from({ length: count }, (_, i) => ({
+      host,
+      type: 'net.connect',
+      at: T0 + day * 86400000 + i * spacing,
+      detail: { ip: `10.0.1.${i + 1}`, port: 445 },
+    }));
+  const state = { hosts: {} };
+  for (let d = 0; d < 3; d++) assert.deepEqual(rules(burst(d, 8, 360000), state), []);
+  assert.deepEqual(rules(burst(4, 4), state), []);
+  assert.deepEqual(rules(burst(5, 8), state), ['network-spread']);
+  assert.deepEqual(rules(burst(6, 4)), ['network-spread']);
+  assert.deepEqual(rules(burst(6, 4), { watchNetwork: false }), []);
+  assert.deepEqual(rules(burst(6, 4).map((e) => ({ ...e, detail: { ...e.detail, port: 443 } }))), []);
+  assert.deepEqual(rules(Array(10).fill(burst(6, 1)[0])), []);
+  assert.deepEqual(
+    rules(
+      burst(7, 4).map((e) => ({ ...e, detail: { ...e.detail, port: 3389 } })),
+      state,
+    ),
+    ['network-spread'],
+  );
+  assert.ok(!JSON.stringify(state).includes('10.0.1.'));
+});
+
+test('open connections reported again every hour are not new connections and raise nothing', () => {
+  const state = { hosts: {} };
+  const report = (at, i) => ({ host, type: 'net.connect', at, detail: { ip: `10.0.2.${i + 1}`, port: 445 } });
+  // Eight file shares opened half an hour apart during a working day, and the agent re-reporting
+  // every share that is open once an hour, in the order the agent sends them.
+  const opensAt = (i) => T0 + i * 30 * 60_000;
+  const events = Array.from({ length: 8 }, (_, i) => report(opensAt(i), i));
+  for (let hour = 1; hour < 12; hour++)
+    for (let i = 0; i < 8; i++)
+      if (opensAt(i) <= T0 + hour * 3600_000) events.push(report(T0 + hour * 3600_000 + i, i));
+  events.sort((a, b) => a.at - b.at);
+  // Fed in one-hour batches, the way check-ins arrive.
+  for (let hour = 0; hour < 12; hour++) {
+    const batch = events.filter((e) => e.at >= T0 + hour * 3600_000 && e.at < T0 + (hour + 1) * 3600_000);
+    assert.deepEqual(rules(batch, state), [], `hour ${hour}`);
+  }
+});
+
+test('familiar peers stay known when they report together with others', () => {
+  const state = { hosts: {} };
+  for (let day = 0; day < 35; day++)
+    run(
+      Array.from({ length: 8 }, (_, i) => ({
+        host,
+        type: 'net.connect',
+        at: T0 + day * 86400000 + i,
+        detail: { ip: `10.0.3.${i + 1}`, port: 445 },
+      })),
+      state,
+    );
+  const peers = state.hosts[host.id].network.peers;
+  assert.equal(peers.length, 8, 'none of the eight expired after 30 days');
+  assert.ok(peers.every((p) => p.days === 3));
+});
+
 test('ransomware preparation: shadow copies and recovery, including caret-obfuscated commands', () => {
   for (const cmd of [
     'vssadmin.exe Delete Shadows /All /Quiet',
@@ -444,14 +505,22 @@ const capeServer = createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify(obj));
   };
-  if (req.method === 'POST' && req.url === '/apiv2/tasks/create/file/') {
+  if (req.method === 'POST' && ['/apiv2/tasks/create/file/', '/apiv2/tasks/create/url/'].includes(req.url)) {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       const id = cape.next++;
       const body = Buffer.concat(chunks).toString('latin1');
       cape.submitted.push({ id, auth: req.headers.authorization, ransom: body.includes('RANSOM-SAMPLE') });
-      cape.tasks.set(id, body.includes('RANSOM-SAMPLE') ? RANSOM_REPORT : CLEAN_REPORT);
+      if (req.url.endsWith('/url/')) {
+        assert.ok(body.includes('name="url"') && body.includes('https://1.1.1.1/'));
+        cape.tasks.set(id, { ...RANSOM_REPORT, target: { category: 'url' } });
+        return send({ error: [], data: { task_ids: [id] } });
+      }
+      cape.tasks.set(
+        id,
+        body.includes('MISSING-REPORT') ? {} : body.includes('RANSOM-SAMPLE') ? RANSOM_REPORT : CLEAN_REPORT,
+      );
       send({ error: false, data: { task_ids: [id] } });
     });
     return;
@@ -474,6 +543,7 @@ Object.assign(process.env, {
   SHANNON_GUARD_INTEL: '0',
   SHANNON_CAPE_URL: `http://127.0.0.1:${capeServer.address().port}`,
   SHANNON_CAPE_TOKEN: 'cape-test-token',
+  SHANNON_CAPE_URL_ANALYSIS: '1',
   // The dashboard's own Defender, enforcing: agent uploads quote attack commands and must pass.
   SHANNON_DEFEND_SELF: '1',
   SHANNON_DEFEND_SELF_MODE: 'enforce',
@@ -1321,4 +1391,96 @@ test('a response never targets the system tool an attacker used', () => {
     'C:\\Program Files\\Tool\\tool.exe',
     'a file proven malicious by its hash is, wherever it is',
   );
+});
+
+test('manual CAPE checks are scoped to the office and only file hashes reach agents', async () => {
+  const post = (options) => call('/api/guard/samples', { method: 'POST', cookie: owner.cookie, ...options });
+  const raw = Buffer.from('RANSOM-SAMPLE manual fixture only');
+  const url = 'https://1.1.1.1/test?token=private-value';
+  const count = cape.submitted.length;
+  assert.equal((await post({ raw, cookie: viewer.cookie, headers: { 'x-shannon-org': owner.orgId } })).status, 403);
+  for (const invalid of [
+    'file:///x',
+    'http://127.1/',
+    'https://localhost/',
+    'http://169.254.169.254/',
+    'https://admin:pw@1.1.1.1/',
+    'https://192.168.0.1/',
+    'http://[::1]/',
+  ]) {
+    assert.ok([400, 403].includes((await post({ body: { url: invalid } })).status), invalid);
+  }
+  assert.equal(cape.submitted.length, count);
+  const file = await post({ raw, headers: { 'x-file-name': 'invoice.bin' } });
+  const link = await post({ body: { url } });
+  const empty = await post({ raw: Buffer.from('MISSING-REPORT') });
+  for (const result of [file, link, empty]) assert.equal(result.status, 202, JSON.stringify(result.json));
+  const get = (result, cookie = owner.cookie) => call(`/api/guard/samples/${result.json.sample.id}`, { cookie });
+  assert.equal((await get(file, other.cookie)).status, 404);
+  await runGuardCycles();
+  assert.equal((await get(file)).json.sample.verdict, 'malicious');
+  const result = (await get(link)).json.sample;
+  assert.equal(result.verdict, 'malicious');
+  assert.equal(result.kind, 'url');
+  assert.doesNotMatch(JSON.stringify(result), /private-value/);
+  assert.equal((await get(empty)).json.sample.status, 'failed');
+  assert.equal((await get(empty)).json.sample.verdict, null);
+  const made = await call('/api/guard/endpoints/enroll-token', { method: 'POST', cookie: owner.cookie });
+  const enrolled = await call('/api/endpoint-agent/v1/enroll', {
+    method: 'POST',
+    body: { token: made.json.token, hostname: 'office-test', os: 'windows' },
+  });
+  const check = await call('/api/endpoint-agent/v1/checkin', { method: 'POST', token: enrolled.json.token, body: {} });
+  assert.equal(check.status, 200);
+  assert.ok(check.json.hashes.list.includes(file.json.sample.sha256));
+  assert.ok(!check.json.hashes.list.includes(result.sha256));
+  for (const account of [owner, other]) {
+    const request = { method: 'POST', cookie: account.cookie };
+    const inspect = await call('/api/guard/inspect', { ...request, raw });
+    assert.equal(inspect.json.known, account === owner);
+    const phishing = await call('/api/personal-shield/analyze', { ...request, body: { link: url } });
+    assert.equal(
+      phishing.json.result.findings.some((f) => f.id === 'malicious-link'),
+      account === owner,
+    );
+    const eml = Buffer.from(
+      `From: a@example.test\r\nSubject: invoice\r\nContent-Type: multipart/mixed; boundary=part\r\n\r\n--part\r\nContent-Type: text/plain\r\n\r\n${url}\r\n--part\r\nContent-Disposition: attachment; filename="invoice.bin"\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n${raw.toString('base64')}\r\n--part--\r\n`,
+    );
+    const mail = await call('/api/guard/inspect?email=1', { ...request, raw: eml });
+    assert.equal(mail.status, 200);
+    for (const id of ['malicious-link', 'malicious-attachment'])
+      assert.equal(
+        mail.json.mail.findings.some((f) => f.id === id),
+        account === owner,
+        id,
+      );
+  }
+});
+
+test('a missing sandbox or a disabled URL service never submits', async () => {
+  const offline = createCapeClient({ config: null });
+  assert.equal(offline.configured(), false);
+  await assert.rejects(offline.submit({ filename: 'test', bytes: Buffer.from('test') }), /No sandbox/);
+  const filesOnly = createCapeClient({ config: { url: 'https://cape.invalid' } });
+  await assert.rejects(filesOnly.submit({ url: 'https://example.test' }), /disabled/);
+});
+
+test('only complete ClamAV responses report a result', async () => {
+  const { scanResult } = await import('./packages/dashboard/guard/local-av.mjs');
+  assert.equal(scanResult(0, 'stream: OK\n').status, 'no_match');
+  assert.equal(scanResult(1, 'stream: Example.Test FOUND\n').status, 'detected');
+  assert.equal(scanResult(1, 'stream: Heuristics.Encrypted.Zip FOUND').status, 'incomplete');
+  assert.equal(scanResult(2, 'stream: OK').status, 'incomplete');
+  assert.equal(scanResult(0, '').status, 'incomplete');
+  assert.equal(scanResult(null, 'stream: OK').status, 'incomplete');
+});
+
+test('report checks reject mismatched tasks, missing behaviour and wrong targets', async () => {
+  const { usableReport } = await import('./packages/dashboard/guard/sandbox.mjs');
+  const sample = { taskId: '7', kind: 'file', sha256: 'a'.repeat(64) };
+  assert.equal(usableReport({ info: { id: 8 }, ...CLEAN_REPORT }, sample), false);
+  assert.equal(usableReport({ signatures: [], network: {} }, sample), false);
+  assert.equal(usableReport({ ...CLEAN_REPORT, target: { file: { sha256: 'b'.repeat(64) } } }, sample), false);
+  assert.equal(usableReport({ ...CLEAN_REPORT, target: { category: 'url' } }, sample), false);
+  assert.equal(classify({ signatures: [{ name: 'high', severity: 3 }] }).verdict, 'suspicious');
 });

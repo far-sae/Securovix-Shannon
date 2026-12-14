@@ -1079,6 +1079,7 @@ export const guardCommands = makeCollection('guardCommands', 'shannon_guard_comm
 });
 export const guardSamples = makeCollection('guardSamples', 'shannon_guard_samples', {
   id: 'id',
+  kind: 'kind',
   orgId: 'org_id',
   agentId: 'agent_id',
   hostname: 'hostname',

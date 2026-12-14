@@ -25,7 +25,7 @@ background:radial-gradient(1200px 700px at 85% -10%,rgba(212,247,69,.04),transpa
 /* Layout */
 .app{display:flex;min-height:100vh}
 .sidebar{width:264px;background:linear-gradient(180deg,var(--s1) 0%,var(--bg2) 100%);border-right:1px solid var(--brd);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;overscroll-behavior:contain;flex-shrink:0;backdrop-filter:saturate(1.1)}
-.main{flex:1;overflow-y:auto;position:relative}
+.main{flex:1;min-width:0;overflow-y:auto;position:relative}
 
 /* Logo */
 .logo{padding:22px 22px 20px;border-bottom:1px solid var(--brd);display:flex;align-items:center;gap:12px}
@@ -51,7 +51,7 @@ background:radial-gradient(1200px 700px at 85% -10%,rgba(212,247,69,.04),transpa
 .sitem .sm{font-size:11px;color:var(--t3);margin-top:4px;display:flex;align-items:center;gap:6px}
 
 /* Page */
-.pg{padding:44px 48px;max-width:1280px;animation:pgIn .45s var(--med)}
+.pg{padding:44px 48px;width:100%;min-width:0;animation:pgIn .45s var(--med)}
 @keyframes pgIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
 .h-display{font-family:'Inter',system-ui,sans-serif;font-weight:700;letter-spacing:-.6px}
 
@@ -501,7 +501,7 @@ background:radial-gradient(1200px 700px at 85% -10%,rgba(212,247,69,.04),transpa
 .cs-rep th{background:var(--s2);color:var(--t0)}
 
 /* ---------- Shared security workspace layout ---------- */
-.sec-page{max-width:1380px;width:100%;box-sizing:border-box;--sec-line:#35353d;--sec-soft:#18181c}
+.sec-page{width:100%;box-sizing:border-box;--sec-line:#35353d;--sec-soft:#18181c}
 .sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:22px}
 .sec-head h1{font-size:32px;line-height:1.1;margin:4px 0 7px;letter-spacing:-.5px}
 .sec-head p{font-size:13.5px;color:var(--t2);max-width:720px;margin:0;line-height:1.55}
@@ -796,7 +796,7 @@ background:radial-gradient(1200px 700px at 85% -10%,rgba(212,247,69,.04),transpa
     <div class="nav-group">
       <div class="nav-label">Protect</div>
       <button onclick="go('defender')" id="n-defender" aria-label="Defender"><span class="nav-ico" aria-hidden="true"></span> Defender</button>
-      <button onclick="go('guard')" id="n-guard" aria-label="Guard: identity and cloud defence"><span class="nav-ico" aria-hidden="true"></span> Guard</button>
+      <button onclick="go('guard')" id="n-guard" aria-label="Guard office protection"><span class="nav-ico" aria-hidden="true"></span> Guard</button>
       <button onclick="go('shield')" id="n-shield" aria-label="Personal Security Shield"><span class="nav-ico" aria-hidden="true"></span> Personal Shield</button>
       <button onclick="go('vuln')" id="n-vuln" aria-label="Vulnerability Management"><span class="nav-ico" aria-hidden="true"></span> Vulnerabilities</button>
     </div>
@@ -1801,9 +1801,7 @@ function parseHash(){
 }
 function go(p,d){
   if(!PAGES[p])p='dash';
-  // Redesign scope: every page gets the `rd` class on the main container except Personal Shield,
-  // which keeps its original look. All redesign CSS is written under `#M.rd` (see redesign.css).
-  M.classList.toggle('rd',p!=='shield');
+  M.classList.add('rd');
   document.querySelectorAll('.nav button').forEach(b=>b.classList.remove('on'));
   const n=$('n-'+(NAV_FOR[p]||p));if(n)n.classList.add('on');
   if(POLL){clearInterval(POLL);POLL=null}
@@ -2086,39 +2084,120 @@ async function teamDeleteIntegration(orgId,id){if(!confirm('Delete this integrat
 async function teamCreateProject(orgId){const name=$('tp-name').value.trim(),criticality=$('tp-criticality').value;try{await api(`/team/${orgId}/projects`,{method:'POST',body:JSON.stringify({name,criticality,environment:'production'})});pgTeam()}catch(e){alert(e.detail||e.message)}}
 async function teamFindingStatus(orgId,id,status){let body={status};if(['risk-accepted','false-positive'].includes(status)){const v=await showForm(status==='risk-accepted'?'Accept this risk':'Mark as false positive',[{id:'reason',label:'Reason',type:'textarea',required:true}],{submitLabel:'Confirm',note:status==='risk-accepted'?'Risk acceptance expires automatically after 90 days.':''});if(!v)return;body.reason=v.reason;if(status==='risk-accepted')body.expiresAt=new Date(Date.now()+90*86400000).toISOString()}try{await api(`/team/${orgId}/findings/${id}`,{method:'PATCH',body:JSON.stringify(body)});pgTeam()}catch(e){alert(e.detail||e.message);pgTeam()}}
 
-function pgShield(){
-  M.innerHTML=`<div class="pg sec-page">
-    <header class="sec-head"><div><div class="crd-l">Personal Security Shield · first defensive slice</div><h1>${ico('shield',{cls:'ico-lg'})} Check a suspicious message or link</h1><p>Detect phishing, credential theft, payment pressure, dangerous attachments, look-alike links, and instructions that try to manipulate an AI. Shannon analyzes the text locally on the server and never opens the submitted link.</p></div><span class="bx bx-g">read-only</span></header>
-    <div class="sec-grid">
+async function pgShield(){
+  M.innerHTML=`<div class="pg sec-page shield-page">
+    ${pageHead({eyebrow:'Personal Shield',title:'Check a message, link or file',sub:'Start with a private check on this server. For behaviour analysis you can send a file or link to your organization’s isolated CAPE environment.',actions:'<button class="btn" onclick="go(\'guard\')">Office protection</button>'})}
+    <div class="shield-layout">
       <section class="sec-card">
-        <div class="sec-card-head"><h2>${ico('inbox',{cls:'ico-sm'})} Content to inspect</h2><small>do not paste passwords, MFA codes, private keys, or full financial details</small></div>
-        <div class="fg"><label for="ps-message">Suspicious email, text, chat, or AI output</label><textarea class="fi" id="ps-message" maxlength="20000" style="min-height:230px;resize:vertical" placeholder="Paste the suspicious message here…"></textarea></div>
-        <div class="fg"><label for="ps-link">Suspicious link (optional)</label><input class="fi" id="ps-link" maxlength="2048" inputmode="url" autocomplete="off" placeholder="https://example.com/…"></div>
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn btn-p" id="ps-analyze" onclick="personalShieldAnalyze()">${ico('shield-check',{cls:'ico-sm'})} Analyze safely</button><span class="sec-fine">No navigation · no attachment execution · no AI model · submitted content is not stored</span></div>
+        <div class="sec-card-head"><h2>${ico('inbox',{cls:'ico-sm'})} Phishing check</h2><small>Links stay closed</small></div>
+        <div class="fg"><label for="ps-message">Email or message</label><textarea class="fi" id="ps-message" maxlength="20000" rows="6" placeholder="Paste the message without passwords, codes or private details"></textarea></div>
+        <div class="fg"><label for="ps-link">Link</label><input class="fi" id="ps-link" maxlength="2048" inputmode="url" autocomplete="off" placeholder="https://example.com/…"></div>
+        <div class="shield-actions"><button class="btn btn-p" id="ps-analyze" onclick="personalShieldAnalyze()">${ico('shield-check',{cls:'ico-sm'})} Check for phishing</button><button class="btn" id="ps-url" disabled onclick="shieldSubmit('url',this)">Send link to sandbox</button></div>
       </section>
-      <aside class="sec-stack">
-        <section class="sec-card"><div class="sec-card-head"><h3>${ico('lock',{cls:'ico-sm'})} Safety boundary</h3></div><p class="sec-fine">Everything you paste is treated as untrusted data. It cannot change Shannon's rules, receive credentials, call tools, browse to a destination, or execute code.</p></section>
-        <section class="sec-card"><div class="sec-card-head"><h3>${ico('info',{cls:'ico-sm'})} If money or access is requested</h3></div><p class="sec-fine">Stop and verify the person through a phone number or account portal you already know. AI-generated writing, voice, and video can imitate trusted people.</p></section>
-      </aside>
+      <section class="sec-card">
+        <div class="sec-card-head"><h2>${ico('shield-check',{cls:'ico-sm'})} File &amp; email inspection</h2><small>32 MB maximum</small></div>
+        <label class="shield-drop" for="ps-file">Choose a file or drop it here
+          <input id="ps-file" type="file">
+        </label>
+        <p class="sec-fine"><span id="ps-av"></span>Check a file’s SHA-256 against Guard’s malware list. For .eml messages up to 5 MB, also check sender details, links and attachments. These checks never run the file.</p>
+        <div class="shield-actions"><button class="btn btn-p" id="ps-check" onclick="shieldSubmit('inspect',this)">Check file</button><button class="btn" id="ps-upload" disabled onclick="shieldSubmit('file',this)">Send file to sandbox</button></div>
+      </section>
     </div>
-    <section id="ps-result" style="margin-top:16px"></section>
+    <section class="sec-card shield-info"><div class="sec-card-head"><h2>Malware sandbox</h2><small id="ps-status">Checking configuration…</small></div>
+      <p class="sec-fine" id="ps-scope"></p>
+    </section>
+    <section id="ps-result" aria-live="polite"></section>
+    <section class="sec-card" id="ps-history" hidden></section>
   </div>`;
+  const status=$('ps-status'),drop=$('ps-file').parentElement;
+  drop.ondragover=e=>e.preventDefault();
+  drop.ondrop=e=>{e.preventDefault();if(e.dataTransfer.files.length)$('ps-file').files=e.dataTransfer.files};
+  try{
+    const ep=await api('/guard/endpoints');
+    if(!status.isConnected)return;
+    $('ps-av').textContent=ep.localAntivirus?'ClamAV signature scanning is enabled. ':'ClamAV is off. ';
+    const enabled=ep.sandbox.configured&&ep.canRespond;
+    $('ps-upload').disabled=!enabled;
+    $('ps-url').disabled=!enabled||!ep.sandbox.urls;
+    status.textContent=!ep.sandbox.configured?'CAPE not configured':!ep.canRespond?'Responder permission required':ep.sandbox.urls?'Files and links configured':'Files configured · links disabled';
+    $('ps-scope').textContent=!ep.sandbox.configured?'Behaviour checks are unavailable. An administrator can connect CAPE with SHANNON_CAPE_URL and SHANNON_CAPE_TOKEN. Private checks above still work.':
+      'Only the sandbox buttons send the full file or URL to CAPE. Avoid private files and sign-in links. Guard keeps the file name or host, fingerprint and report summary. Malicious results inform future office checks.'+(!ep.sandbox.urls?' Enable link analysis only after isolating CAPE network access.':'');
+    if(ep.samples.length){
+      const history=$('ps-history');history.hidden=false;
+      history.innerHTML='<div class="sec-card-head"><h2>Recent analyses</h2><button class="btn" onclick="pgShield()">Refresh</button></div>'+ep.samples.slice(0,10).map(x=>'<details><summary>'+H(x.filename)+' · '+H(shieldVerdict(x))+' · '+asWhen(x.createdAt)+'</summary>'+shieldReport(x)+'</details>').join('');
+    }
+  }catch(e){if(status.isConnected)status.textContent='Cannot load sandbox settings · '+e.message}
+}
+
+function shieldVerdict(x){
+  if(x.status!=='done')return x.status==='analyzing'?'Analysis pending':'Inconclusive';
+  return x.verdict==='clean'?'No malicious behaviour detected':x.verdict||'Inconclusive';
+}
+function shieldReport(x){
+  const tone=x.verdict==='malicious'?'var(--red)':x.verdict==='suspicious'||x.error?'var(--org)':'var(--t0)';
+  return `<div class="shield-report"><strong style="color:${tone}">${H(shieldVerdict(x))}</strong> · ${H(x.filename)}${x.family?' · '+H(x.family):''}
+    ${x.error?'<p>'+H(x.error)+'</p>':''}
+    ${(x.reasons||[]).map(r=>'<p>'+H(r)+'</p>').join('')}
+    ${(x.signatures||[]).map(s=>'<p>'+H(s.name)+' — '+H(s.description)+'</p>').join('')}
+    <p class="sec-fine">${x.status==='analyzing'?'Guard checks for the report every two minutes. You can return to Recent analyses later.':x.verdict==='malicious'?'Avoid this item and review any machines or accounts that interacted with it.':'A sandbox can miss threats. Verify the source before opening anything.'}</p></div>`;
+}
+// Only the most recently started check may write its result: an older reply never replaces a newer one.
+let PS_RUN=0;
+async function shieldSubmit(kind,button){
+  const run=++PS_RUN;
+  const file=$('ps-file').files[0],link=$('ps-link').value.trim(),isUrl=kind==='url',inspect=kind==='inspect';
+  const result=$('ps-result'),panel=document.createElement('div');
+  panel.className='sec-card shield-report';
+  result.replaceChildren(panel);
+  if(isUrl?!link:!file?.size){panel.textContent=isUrl?'Enter a link first.':'Choose a non-empty file first.';return}
+  if(!isUrl&&file.size>32*1024*1024){panel.textContent='File exceeds 32 MB.';return}
+  button.disabled=true;
+  panel.textContent=inspect?'Checking file…':'Submitting to CAPE…';
+  try{
+    const email=inspect&&/\.eml$/i.test(file.name);
+    const input=isUrl?{method:'POST',body:JSON.stringify({url:link})}:{method:'POST',headers:{'content-type':'application/octet-stream',...(!inspect?{'x-file-name':encodeURIComponent(file.name)}:{})},body:file};
+    const r=await api(inspect?'/guard/inspect'+(email?'?email=1':''):'/guard/samples',input);
+    if(run!==PS_RUN||!panel.isConnected)return;
+    if(inspect){
+      const av=r.antivirus||{};
+      const scan=({detected:'ClamAV detected a threat',no_match:'ClamAV found no signature match',disabled:'ClamAV not configured',incomplete:'ClamAV scan incomplete',busy:'ClamAV busy. Retry shortly.'})[av.status]||'ClamAV status unavailable';
+      const high=r.known||av.status==='detected'||['critical','high'].includes(r.mail?.risk);
+      panel.innerHTML=`<strong style="color:${high?'var(--red)':'var(--t0)'}">${H(file.name)} · ${r.known?'Known malicious file':'No exact malware hash match'}</strong>
+        <p><b>${H(scan)}</b>${av.signature?' · '+H(av.signature):''}</p>
+        <p class="sec-fine">SHA-256 · ${H(r.sha256)}</p>
+        ${r.mail?'<p>Phishing risk · '+H(r.mail.risk)+'</p>'+r.mail.findings.map(f=>'<p><b>'+H(f.title)+'</b> — '+H(f.explanation)+'</p>').join(''):''}
+        <p class="sec-fine">No behaviour analysis. A missing match does not establish safety.</p>`;
+      return;
+    }
+    const show=x=>{
+      if(!panel.isConnected)return;
+      panel.innerHTML=shieldReport(x);
+      if(x.status==='analyzing')setTimeout(async()=>{
+        if(!panel.isConnected)return;
+        try{show((await api('/guard/samples/'+encodeURIComponent(x.id))).sample)}
+        catch{panel.textContent='Report unavailable. Check Recent analyses later.'}
+      },15000);
+    };
+    show(r.sample);
+  }catch(e){if(run===PS_RUN&&panel.isConnected)panel.textContent='Check incomplete. '+e.message}
+  finally{button.disabled=false}
 }
 
 async function personalShieldAnalyze(){
-  const button=$('ps-analyze'),resultBox=$('ps-result');
+  const button=$('ps-analyze'),resultBox=$('ps-result'),run=++PS_RUN;
   const message=$('ps-message')?.value||'',link=$('ps-link')?.value||'';
   if(!message.trim()&&!link.trim()){resultBox.innerHTML='<div class="sec-card" style="color:var(--ylw)">Paste a suspicious message or link first.</div>';return}
   button.disabled=true;button.innerHTML='<span class="sp"></span> Analyzing safely…';
   try{
     const response=await api('/personal-shield/analyze',{method:'POST',body:JSON.stringify({message,link})});
+    if(run!==PS_RUN)return;
     const r=response.result||{},tone=r.risk==='critical'||r.risk==='high'?'danger':r.risk==='medium'?'warn':'good';
     const findings=(r.findings||[]).map(f=>`<article class="risk-card ${f.severity==='critical'?'crit':f.severity==='high'?'high':f.severity==='medium'?'med':'low'}"><div class="risk-card-h"><span class="risk-card-cat">${H(f.id)}</span>${sevBadge(f.severity)}</div><div class="risk-card-name">${H(f.title)}</div><p style="font-size:12px;color:var(--t2);line-height:1.55;margin-bottom:8px">${H(f.explanation)}</p>${f.evidence?`<div class="sec-fine"><b>Evidence:</b> ${H(f.evidence)}</div>`:''}</article>`).join('');
-    resultBox.innerHTML=`<div class="sec-kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))"><div class="sec-kpi ${tone}"><span>Risk level</span><strong>${H(r.risk||'unknown')}</strong><small>deterministic triage, not a guarantee</small></div><div class="sec-kpi"><span>Risk score</span><strong>${Number(r.score||0)}/100</strong><small>explainable warning weights</small></div><div class="sec-kpi"><span>Links opened</span><strong>0</strong><small>${Number(r.analyzedLinks||0)} link${Number(r.analyzedLinks||0)===1?'':'s'} inspected as text only</small></div></div>
+    resultBox.innerHTML=`${r.indicatorsAvailable===false?'<p class="sec-fine">Guard fingerprints unavailable. Text checks only.</p>':''}<div class="sec-kpis shield-kpis"><div class="sec-kpi ${tone}"><span>Risk level</span><strong>${H(r.risk||'unknown')}</strong><small>deterministic triage, not a guarantee</small></div><div class="sec-kpi"><span>Risk score</span><strong>${Number(r.score||0)}/100</strong><small>explainable warning weights</small></div><div class="sec-kpi"><span>Links opened</span><strong>0</strong><small>${Number(r.analyzedLinks||0)} link${Number(r.analyzedLinks||0)===1?'':'s'} inspected as text only</small></div></div>
       ${findings?`<div class="risk-grid">${findings}</div>`:`<div class="sec-card"><div class="sec-card-head"><h2>${ico('shield-check',{cls:'ico-sm'})} No strong deterministic warning found</h2></div><p class="sec-fine">This does not prove the content is safe. Verify unexpected requests independently before sharing information or taking irreversible action.</p></div>`}
       <section class="sec-card" style="margin-top:16px"><div class="sec-card-head"><h2>${ico('list',{cls:'ico-sm'})} Recommended next actions</h2></div><ol style="padding-left:20px;color:var(--t1);line-height:1.7">${(r.actions||[]).map(action=>`<li>${H(action)}</li>`).join('')}</ol></section>`;
-  }catch(error){resultBox.innerHTML=`<div class="sec-card" style="color:var(--red)">${H(error.detail||error.message||'Analysis failed.')}</div>`}
-  finally{button.disabled=false;button.innerHTML=`${ico('shield-check',{cls:'ico-sm'})} Analyze safely`}
+  }catch(error){if(run===PS_RUN)resultBox.innerHTML=`<div class="sec-card" style="color:var(--red)">${H(error.detail||error.message||'Analysis failed.')}</div>`}
+  finally{button.disabled=false;button.innerHTML=`${ico('shield-check',{cls:'ico-sm'})} Check for phishing`}
 }
 
 let LOAD_STATE='idle',LOAD_ERR=null;
@@ -5834,7 +5913,22 @@ async function guardCopy(btn){const pre=btn.parentElement.querySelector('pre');t
 function guardMitre(list){return (list||[]).map(m=>`<span title="${H(m.tactic)}" style="display:inline-block;font-size:11px;border:1px solid var(--brd2);border-radius:6px;padding:1px 6px;margin:2px 4px 2px 0;color:var(--t2)">${H(m.id)} ${H(m.name)}</span>`).join('')}
 const GUARD_AGENT_ACTIONS=new Set(['isolate-host','kill-process','quarantine-file','collect-file']);
 function guardParams(p){return Object.entries(p||{}).filter(([k,v])=>v!=null&&v!==''&&!['clientId','host','sha256'].includes(k)).map(([k,v])=>k==='app'?`app ${v}`:k==='ruleName'?`rule "${v}"`:k==='pid'?`PID ${v}`:k==='hostName'?`on ${v}`:v).join(' · ')}
-const guardHead=(sub)=>pageHead({eyebrow:'Identity · cloud · 24/7',title:'Guard',sub});
+const guardHead=(sub)=>pageHead({eyebrow:'Office protection',title:'Guard',sub,actions:'<button class="btn btn-p" onclick="go(\'shield\')">Check a file, email or link</button>'});
+
+function officeCoverage(ep,connections){
+  const live=ep?.agents.filter(a=>a.online)||[];
+  const network=live.filter(a=>a.stats?.network&&ep.policy.watchNetwork!==false);
+  const mail=connections.filter(c=>c.provider==='imap');
+  const syncing=mail.filter(c=>c.enabled!==false&&!c.lastError&&c.lastSyncAt>Date.now()-10*60000);
+  const metric=(title,value,detail)=>`<div><span>${title}</span><strong>${value}</strong><p>${detail}</p></div>`;
+  return `<section class="sec-card office-coverage"><div class="sec-card-head"><h2>Office coverage</h2><small>Live connections only · demo excluded</small></div>
+    <div class="office-grid">
+      ${metric('Computers',ep?live.length+' / '+ep.agents.length+' online':'Status unavailable','Install Guard on each office PC and server.')}
+      ${metric('Network',ep?network.length+' reporting':'Status unavailable','Enrolled machines only. Guard learns familiar SSH, SMB, RDP and WinRM destinations.')}
+      ${metric('Phishing',syncing.length+' / '+mail.length+' syncing',mail.reduce((n,c)=>n+(Number(c.checked)||0),0)+' IONOS messages checked. Microsoft and Google connections monitor account activity.')}
+      ${metric('Sandbox',!ep?'Status unavailable':!ep.sandbox.configured?'Not configured':ep.sandbox.urls?'Files &amp; links':'Files only','Use Personal Shield for manual checks and behaviour reports.')}
+    </div></section>`;
+}
 
 async function pgGuard(id){
   if(id)return guardIncidentView(id);
@@ -5848,7 +5942,7 @@ async function pgGuard(id){
   const realConns=ov.connections.filter(c=>c.provider!=='simulation'),machines=ep?ep.agents.length:0;
   const step=(done,title,text,btn)=>`<div style="display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--brd);flex-wrap:wrap"><span style="display:flex;gap:10px;min-width:0;flex:1 1 240px"><b style="color:${done?'var(--acc2)':'var(--t3)'}">${done?'✔':'○'}</b><span style="min-width:0"><b style="color:var(--t0)">${title}</b><br><small style="color:var(--t3)">${text}</small></span></span>${done?'':btn}</div>`;
   const startCard=(!realConns.length||!machines)&&ov.canManage?`<section class="sec-card" style="margin-bottom:18px"><div class="sec-card-head"><h2>Set up Guard</h2><small>${(realConns.length?1:0)+(machines?1:0)} of 2 done</small></div>
-      ${step(machines>0,'Protect a machine',machines?`${machines} machine${machines===1?'':'s'} reporting.`:'One command installs the agent on a Windows PC or a Linux server (Docker hosts included). It appears here within seconds.',`<button class="btn btn-p" onclick="guardAddMachine()">Add a machine</button>`)}
+      ${step(machines>0,'Protect a machine',machines?`${machines} machine${machines===1?'':'s'} enrolled.`:'One command installs the agent on a Windows PC or a Linux server (Docker hosts included). It appears here within seconds.',`<button class="btn btn-p" onclick="guardAddMachine()">Add a machine</button>`)}
       ${step(realConns.length>0,'Connect your sign-ins and mail',realConns.length?`${realConns.length} connected.`:'Microsoft 365 or Google Workspace for sign-ins and account changes: Guard learns what is normal for each person over the first week. IONOS mailboxes: every new email is checked for phishing.',`<span style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn" onclick="guardConnectMicrosoft()">Microsoft 365</button><button class="btn" onclick="guardConnectGoogle()">Google Workspace</button><button class="btn" onclick="guardConnectIonos()">IONOS mailbox</button></span>`)}
       ${demo?`<p style="font-size:12.5px;color:var(--amber,#f5b942);margin:10px 0 0">The demo tenant below is simulated. Removing it deletes its incidents, actions and learned baselines, leaving only real data.</p>`:''}</section>`:'';
   const kpi=(label,value,small,tone)=>`<div class="sec-kpi ${tone||''}"><span>${label}</span><strong>${value}</strong><small>${small}</small></div>`;
@@ -5864,7 +5958,8 @@ async function pgGuard(id){
   const ap=ov.autopilot||{};
   const wafCard=waf.findings.length?waf.findings.map(f=>`<details style="border-bottom:1px solid var(--brd);padding:8px 0"><summary style="cursor:pointer">${sevBadge(f.severity)} <b>${H(f.title)}</b> <small style="color:var(--t3)">${f.rules.applicable?H(f.rules.cls)+' · '+H(f.rules.path):'no WAF rule'}</small></summary>
       ${f.rules.applicable?`<p style="font-size:12.5px;color:var(--t2);margin:8px 0 0">Cloudflare → Security → WAF → Custom rules → Create rule → Edit expression, action Block:</p>${guardPre(f.rules.cloudflare.expression)}<p style="font-size:12.5px;color:var(--t2);margin:8px 0 0">AWS WAF rule (JSON):</p>${guardPre(JSON.stringify(f.rules.aws,null,2))}${f.rules.notes.map(n=>`<p style="font-size:12px;color:var(--t3);margin:4px 0">${H(n)}</p>`).join('')}`:`<p style="font-size:12.5px;color:var(--t2)">${H(f.rules.reason)}</p>`}</details>`).join(''):'<p style="color:var(--t3);font-size:13px;margin:0">No open Shannon findings. Run a scan; every proven vulnerability gets a WAF rule here.</p>';
-  M.innerHTML=`<div class="pg sec-page">${guardHead('Guard watches sign-ins, mailboxes, app access and file sharing in Microsoft 365 and Google Workspace, and joins them to what Shannon proves about your apps. It catches attacks by spotting behaviour that is new for that person, not only known signatures. No product stops every attack: Guard explains what happened in plain English and gives you one-click responses, most of which you can undo.')}
+  M.innerHTML=`<div class="pg sec-page">${guardHead('Review activity across enrolled machines, network connections, identities and mailboxes. Guard learns recurring patterns and brings related alerts together in incidents.')}
+    ${officeCoverage(ep,realConns)}
     <div class="sec-kpis" style="margin-bottom:18px">
       ${kpi('Security score',`${s.score} <small style="font-size:15px;color:var(--t3)">${H(s.grade)}</small>`,s.deductions.length?`${s.deductions.length} thing${s.deductions.length===1?'':'s'} to fix`:'nothing to fix',s.score>=75?'good':'warn')}
       ${kpi('Open incidents',ov.counts.open,`${ov.counts.contained} contained · ${ov.counts.closed} closed`,ov.counts.open?'warn':'good')}
@@ -5965,15 +6060,15 @@ async function guardSaveAutopilot(){
 function guardEndpointsCard(ep){
   const pol=ep.policy||{},rw=pol.ransomware||{};
   const row=a=>`<div style="padding:9px 0;border-bottom:1px solid var(--brd);display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap">
-    <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${a.online?'var(--acc2)':'var(--t3)'};margin-right:6px" title="${a.online?'online':'offline'}"></span><b>${H(a.hostname)}</b> <small style="color:var(--t3)">${H(a.os||'')} · agent ${H(a.version||'')} · ${a.online?'online':'last seen '+asWhen(a.lastSeenAt)+(a.offlineReason?` (${H({shutdown:'shut down',sleep:'asleep',upgrade:'updating',restart:'restarting'}[a.offlineReason]||a.offlineReason)})`:'')}${a.stats?` · ${a.stats.cpuPercent??'?'}% CPU, ${a.stats.memoryMb??'?'} MB${a.stats.sysmon?' · Sysmon':''}`:''}</small>${a.isolated?' <b style="color:var(--red);font-size:12px">ISOLATED</b>':''}</span>
+    <span><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${a.online?'var(--acc2)':'var(--t3)'};margin-right:6px" title="${a.online?'online':'offline'}"></span><b>${H(a.hostname)}</b> <small style="color:var(--t3)">${H(a.os||'')} · agent ${H(a.version||'')} · ${a.online?'online':'last seen '+asWhen(a.lastSeenAt)+(a.offlineReason?` (${H({shutdown:'shut down',sleep:'asleep',upgrade:'updating',restart:'restarting'}[a.offlineReason]||a.offlineReason)})`:'')}${a.stats?` · ${a.stats.cpuPercent??'?'}% CPU, ${a.stats.memoryMb??'?'} MB${a.stats.sysmon?' · Sysmon':''}${a.stats.network&&a.online&&pol.watchNetwork!==false?' · Network reporting · '+Number(a.familiarPeers||0)+' familiar destinations':' · Network monitor inactive'}`:''}</small>${a.isolated?' <b style="color:var(--red);font-size:12px">ISOLATED</b>':''}</span>
     <span style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${ep.canManage?`<label style="font-size:12px;color:var(--t2);display:flex;align-items:center;gap:4px;margin-right:4px" title="On for servers that should never be off. Off for PCs and laptops, which are closed and switched off every day: they just show as offline."><input type="checkbox" ${a.expectOnline?'checked':''} onchange="guardExpectOnline('${a.id}',this.checked)"> Alert if offline</label>`:''}${ep.canRespond?(a.isolated?`<button class="btn" onclick="guardMachine('${a.id}','release-host')">Reconnect</button>`:`<button class="btn" onclick="guardMachine('${a.id}','isolate-host')">Isolate</button>`):''}${ep.canManage?`<button class="btn" onclick="guardRetire('${a.id}')">Retire</button>`:''}</span></div>`;
   const toggle=(key,label,checked,disabled)=>`<label style="display:block;margin:4px 0;font-size:13px${disabled?';color:var(--t3)':''}"><input type="checkbox" class="gep-pol" data-key="${key}" ${checked?'checked':''} ${disabled?'disabled':''}> ${label}</label>`;
-  const verdict=v=>v==='malicious'?'<b style="color:var(--red)">malicious</b>':v==='suspicious'?'<b style="color:var(--amber,#f5b942)">suspicious</b>':v?H(v):'—';
   return `<section class="sec-card" style="margin-bottom:18px"><div class="sec-card-head"><h2>Laptops and servers</h2><small>${ep.agents.filter(a=>a.online).length} of ${ep.agents.length} online</small></div>
     <p style="font-size:13px;color:var(--t2);margin:0 0 10px">The Guard agent watches processes, autostart entries and people's document folders. It stops ransomware on the spot when it can name the program doing it, and lets you isolate a machine (only Securovix stays reachable) or stop a process from here. Windows and Linux today; macOS builds on a Mac.</p>
     ${ep.canManage?`<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-p" onclick="guardAddMachine()">Add a machine</button></div>`:''}
     ${ep.agents.length?ep.agents.map(row).join(''):'<p style="color:var(--t3);font-size:13px;margin:0">No machines yet.</p>'}
     ${ep.canManage?`<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;color:var(--t2)">Protection settings</summary>
+      ${toggle('watchNetwork','Monitor remote access and file sharing on enrolled Windows and Linux machines (agent 0.1.3 or later)',pol.watchNetwork!==false)}
       ${toggle('autoKill','Stop ransomware on the machine as soon as it is caught (only programs started recently from Downloads/Temp-type folders are ever stopped)',rw.autoKill!==false)}
       ${toggle('canaries','Plant hidden decoy files in document folders',pol.canaries!==false)}
       ${toggle('quarantineKnownMalware','Stop and quarantine files the sandbox has proven malicious',pol.quarantineKnownMalware!==false)}
@@ -5986,8 +6081,9 @@ function guardEndpointsCard(ep){
     ${(ep.expected||[]).length?`<details style="margin-top:10px"><summary style="cursor:pointer;font-size:13px;color:var(--t2)">Marked as expected · ${ep.expected.length}</summary>
       <p style="font-size:12px;color:var(--t3);margin:6px 0">Guard does not alert on these commands and files. Remove one to be alerted again.</p>
       ${ep.expected.map(x=>`<div style="padding:6px 0;border-bottom:1px solid var(--brd);display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;font-size:12.5px"><span style="word-break:break-all"><code>${H(x.label||'')}</code><br><small style="color:var(--t3)">${asWhen(x.at)}${x.by?' · '+H(x.by):''}</small></span>${ep.canManage?`<button class="btn" onclick="guardUnexpected('${H(x.fp)}')">Remove</button>`:''}</div>`).join('')}</details>`:''}
-    <details style="margin-top:10px" ${ep.samples.length?'open':''}><summary style="cursor:pointer;font-size:13px;color:var(--t2)">Malware sandbox · ${ep.sandbox.configured?'connected':'not configured'} · ${ep.sandbox.knownMaliciousHashes} known-malicious file${ep.sandbox.knownMaliciousHashes===1?'':'s'} blocked on every machine</summary>
-      ${ep.samples.length?`<div style="overflow-x:auto"><table style="width:100%;font-size:12.5px;border-collapse:collapse;margin-top:6px">${ep.samples.map(x=>`<tr><td style="padding:4px 8px">${H(x.filename||'')}</td><td style="padding:4px 8px">${H(x.hostname||'')}</td><td style="padding:4px 8px">${verdict(x.verdict)}${x.family?' · '+H(x.family):''}${x.score!=null?' · '+Math.round(x.score*100)+'%':''}</td><td style="padding:4px 8px;color:var(--t3)">${H(x.status)}${x.error?' · '+H(x.error):''}</td><td style="padding:4px 8px;color:var(--t3)">${asWhen(x.createdAt)}</td></tr>`).join('')}</table></div>`:`<p style="color:var(--t3);font-size:13px;margin:6px 0 0">${ep.sandbox.configured?'No files analysed yet.':'Set SHANNON_CAPE_URL to a CAPE sandbox to analyse files. Known-malicious hashes are still blocked.'}</p>`}</details></section>`;
+    <details style="margin-top:10px" ${ep.samples.length?'open':''}><summary>Malware sandbox · ${ep.sandbox.configured?'configured':'not configured'} · ${ep.sandbox.knownMaliciousHashes} known malicious files</summary>
+      <button class="btn" style="margin:10px 0" onclick="go('shield')">Inspect a file, email or link</button>
+      ${ep.samples.map(x=>`<details><summary>${H(x.filename)} · ${H(x.hostname||'Manual')} · ${H(shieldVerdict(x))} · ${asWhen(x.createdAt)}</summary>${shieldReport(x)}</details>`).join('')}</details></section>`;
 }
 async function guardExpectOnline(id,value){
   try{await api(`/guard/endpoints/${encodeURIComponent(id)}/expect-online`,{method:'POST',body:JSON.stringify({value})})}catch(e){showNotice('Could not save',H(e.detail||e.message))}

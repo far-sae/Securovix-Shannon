@@ -4,7 +4,7 @@
    Two parts:
    1. Shell: the shared sidebar. Not scoped, every page gets it.
    2. Pages: every rule is written under `#M.rd`. The class `rd` is set on the main
-      container by go() for every page except Personal Shield, which keeps the old look.
+      container by go() for every page.
       The id in the selector also lets these rules win over the per-page <style> blocks
       that pages inject into the main container.
 
@@ -363,10 +363,103 @@
   line-height: 1.5;
 }
 #M.rd .pg {
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: 32px 40px 64px;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  padding: 32px clamp(24px, 2.6vw, 56px) 64px;
   animation: rdIn 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+#M.rd :is(.shield-layout, .office-grid) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr));
+  gap: 16px;
+}
+#M.rd .office-coverage {
+  margin-bottom: 18px;
+}
+#M.rd .office-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#M.rd .office-grid > div {
+  border-top: 1px solid var(--brd);
+  padding-top: 14px;
+}
+#M.rd .office-grid span {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--t2);
+}
+#M.rd .office-grid strong {
+  display: block;
+  margin: 4px 0;
+  font-size: clamp(16px, 1.2vw, 22px);
+}
+#M.rd .office-grid p,
+#M.rd .shield-page .sec-fine {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--t2);
+}
+#M.rd .shield-layout > section {
+  display: flex;
+  flex-direction: column;
+}
+#M.rd .shield-actions {
+  margin-top: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 16px;
+}
+#M.rd .shield-drop {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 12px;
+  padding: 20px 12px;
+  min-height: 148px;
+  margin-bottom: 16px;
+  border: 1px dashed var(--brd2);
+  border-radius: 12px;
+  background: var(--bg);
+  cursor: pointer;
+}
+#M.rd .shield-drop input {
+  min-width: 0;
+  max-width: 100%;
+}
+#M.rd .shield-page textarea {
+  resize: vertical;
+  min-height: 124px;
+}
+#M.rd .shield-page > section,
+#M.rd .shield-report p {
+  margin-top: 16px;
+}
+#M.rd .shield-page,
+#M.rd .shield-report,
+#M.rd .office-grid {
+  overflow-wrap: anywhere;
+}
+#M.rd .shield-report {
+  padding-block: 14px;
+}
+#M.rd .shield-kpis {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  #M.rd .office-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 540px) {
+  #M.rd :is(.office-grid, .shield-kpis) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #M.rd .shield-actions .btn {
+    width: 100%;
+  }
 }
 @keyframes rdIn {
   from {
@@ -2183,6 +2276,9 @@
   }
 }
 @media (max-width: 920px) {
+  #M.rd .settings-security-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   #M.rd .rd-grid-3 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2219,6 +2315,27 @@
   }
 }
 @media (max-width: 480px) {
+  #M.rd .settings-security-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #M.rd .rd-meta .bx {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  #M.rd .wiz-step {
+    flex: 1 1 0;
+    min-width: 0;
+    gap: 6px;
+    flex-direction: column;
+    text-align: center;
+  }
+  #M.rd .wiz-steps {
+    align-items: flex-start;
+  }
+  #M.rd .wiz-line {
+    margin: 14px 0 0;
+    flex: 0 1 24px;
+  }
   #M.rd .pg,
   #M.rd .sec-page,
   #M.rd .team-pg,

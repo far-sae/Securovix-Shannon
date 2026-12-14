@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { ACTIONS } from './catalog.mjs';
 import { MAX_SAMPLE_BYTES } from './endpoint.mjs';
+import { readMessage } from './imap.mjs';
+import { localAvEnabled, scanLocal } from './local-av.mjs';
+import { analyzeEmail } from './mail-check.mjs';
 
 const AGENT = '/api/endpoint-agent/v1';
 const MACHINE_ACTIONS = new Set(['isolate-host', 'kill-process', 'quarantine-file', 'collect-file']);
@@ -137,6 +140,85 @@ export function registerEndpointRoutes(app, deps) {
 
   // ----- the dashboard -----
 
+  // Authenticate and rate-limit before buffering an upload. No raw content in audit logs.
+  function intake(permission, bucket, limit) {
+    return (req, res, next) => {
+      const ctx = requirePermission(req, res, permission);
+      if (!ctx || limited(req, res, `${bucket}:${ctx.user.id}`, limit, 3600000)) return;
+      req.guardContext = ctx;
+      next();
+    };
+  }
+  const binary = (limit) => express.raw({ type: 'application/octet-stream', limit, inflate: false });
+  app.post(
+    '/api/guard/inspect',
+    intake('findings.read', 'guard-inspect', 60),
+    binary(MAX_SAMPLE_BYTES),
+    async (req, res) => {
+      const ctx = req.guardContext;
+      if (!Buffer.isBuffer(req.body) || !req.body.length)
+        return res.status(400).json({ error: 'Select a non-empty file.' });
+      try {
+        const indicators = await endpoints.indicators(ctx.org.id);
+        const digest = createHash('sha256').update(req.body).digest('hex');
+        const known = indicators.map.has(digest);
+        let mail = null;
+        if (req.query.email === '1') {
+          if (req.body.length > 5 * 1024 * 1024) return res.status(413).json({ error: 'Email exceeds 5 MB.' });
+          const message = await readMessage(req.body);
+          if (!message.fromAddress && !message.subject)
+            return res.status(400).json({ error: 'Expected an original .eml message.' });
+          const settings = await engine.getSettings(ctx.org.id);
+          mail = analyzeEmail({ ...message, indicators, orgDomains: settings.domains });
+        }
+        const antivirus = await scanLocal(req.body);
+        audit(ctx, 'guard.inspect', 'guard_sample', null, { known, email: !!mail, antivirus: antivirus.status });
+        res.json({ ok: true, sha256: digest, known, mail, antivirus });
+      } catch {
+        res.status(422).json({ error: 'Inspection failed. No result is available.' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/guard/samples',
+    intake('defender.manage', 'guard-submit', 20),
+    binary(MAX_SAMPLE_BYTES),
+    async (req, res) => {
+      const ctx = req.guardContext;
+      try {
+        let input;
+        if (Buffer.isBuffer(req.body)) {
+          let filename;
+          try {
+            filename = decodeURIComponent(req.get('x-file-name') || 'sample.bin');
+          } catch {
+            return res.status(400).json({ error: 'Invalid file name.' });
+          }
+          input = { bytes: req.body, filename };
+        } else if (typeof req.body?.url === 'string') input = { url: req.body.url };
+        else return res.status(400).json({ error: 'Select a file or enter a link.' });
+        const sample = await endpoints.submitManual(ctx.org.id, input);
+        audit(ctx, 'guard.sandbox.submitted', 'guard_sample', sample.id, { kind: sample.kind, status: sample.status });
+        res.status(sample.status === 'analyzing' ? 202 : 200).json({ ok: true, sample });
+      } catch (error) {
+        fail(res, error);
+      }
+    },
+  );
+
+  app.get('/api/guard/samples/:id', async (req, res) => {
+    const ctx = requirePermission(req, res, 'findings.read');
+    if (!ctx) return;
+    try {
+      const sample = await endpoints.sample(ctx.org.id, req.params.id);
+      if (!sample) return res.status(404).json({ error: 'Sample not found.' });
+      res.json({ ok: true, sample });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
   app.get('/api/guard/endpoints', async (req, res) => {
     const ctx = requirePermission(req, res, 'findings.read');
     if (!ctx) return;
@@ -151,6 +233,7 @@ export function registerEndpointRoutes(app, deps) {
       res.json({
         ok: true,
         ...(await endpoints.overview(ctx.org.id)),
+        localAntivirus: localAvEnabled(),
         downloads,
         canManage: can(ctx.membership.role, 'integrations.manage'),
         canRespond: can(ctx.membership.role, 'defender.manage'),
@@ -173,7 +256,14 @@ export function registerEndpointRoutes(app, deps) {
     if (!ctx) return;
     const b = req.body || {};
     const patch = {};
-    for (const key of ['canaries', 'quarantineKnownMalware', 'autoSubmitExecutables', 'useSysmon', 'watchUserFolders'])
+    for (const key of [
+      'canaries',
+      'quarantineKnownMalware',
+      'autoSubmitExecutables',
+      'useSysmon',
+      'watchUserFolders',
+      'watchNetwork',
+    ])
       if (typeof b[key] === 'boolean') patch[key] = b[key];
     if (b.ransomware && typeof b.ransomware === 'object') {
       patch.ransomware = {};

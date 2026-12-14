@@ -33,6 +33,7 @@ pub struct Policy {
     pub quarantine_known_malware: bool,
     pub auto_submit_executables: bool,
     pub use_sysmon: bool,
+    pub watch_network: bool,
     pub allow: Vec<String>,
 }
 
@@ -49,6 +50,7 @@ impl Default for Policy {
             quarantine_known_malware: true,
             auto_submit_executables: false,
             use_sysmon: true,
+            watch_network: true,
             allow: vec![],
         }
     }

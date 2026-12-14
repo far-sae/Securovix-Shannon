@@ -72,6 +72,11 @@ const _orgReady = new Map(); // serializes initial organization + owner membersh
 let _userWriteReady = Promise.resolve();
 let _ready = false;
 let _hydratedAt = 0;
+// Agent-run history is most of a reload (up to 1,000 runs with their findings, about 0.8 MB) and
+// only the dashboard writes it, so it is re-read at most once an hour, not on every refresh.
+// Re-reading it every few seconds used up the database's monthly transfer allowance in Dec 2026.
+let _runsHydratedAt = 0;
+const RUNS_REFRESH_MS = Math.max(60_000, Number(process.env.SHANNON_RUNS_REFRESH_MS || 60 * 60_000));
 let _refreshPromise = null;
 
 function ensureHome() {
@@ -178,24 +183,32 @@ export async function initDb() {
         if (!_verified[r.user_id]) _verified[r.user_id] = {};
         _verified[r.user_id][r.domain] = { verifiedAt: r.verified_at || null, method: r.method || null };
       }
-      // Non-fatal: agent-run history table may not exist yet.
-      let runRows = [];
-      try {
-        runRows = await sb('/shannon_agent_runs?select=*&order=created_at.desc&limit=1000');
-      } catch (e) {
-        console.warn('[db] agent_runs hydrate skipped (run the migration?):', e.message);
-        runRows = [];
-      }
-      _runs = {};
-      for (const r of runRows || []) {
-        listOf(_runs, r.user_id).push({
-          id: r.id,
-          target: r.target,
-          createdAt: r.created_at ? Number(r.created_at) : Date.now(),
-          stats: r.stats || {},
-          findings: r.findings || [],
-          leads: r.leads || [],
-        });
+      // Non-fatal: agent-run history table may not exist yet. A failed re-read keeps what is loaded.
+      if (!_runsHydratedAt || Date.now() - _runsHydratedAt >= RUNS_REFRESH_MS) {
+        let runRows = null;
+        let loaded = false;
+        try {
+          runRows = await sb('/shannon_agent_runs?select=*&order=created_at.desc&limit=1000');
+          loaded = true;
+        } catch (e) {
+          console.warn('[db] agent_runs hydrate skipped (run the migration?):', e.message);
+          if (!_runsHydratedAt) runRows = [];
+        }
+        if (runRows) {
+          _runs = {};
+          for (const r of runRows) {
+            listOf(_runs, r.user_id).push({
+              id: r.id,
+              target: r.target,
+              createdAt: r.created_at ? Number(r.created_at) : Date.now(),
+              stats: r.stats || {},
+              findings: r.findings || [],
+              leads: r.leads || [],
+            });
+          }
+          // A failed first read is tried again on the next refresh, not an hour later.
+          _runsHydratedAt = loaded ? Date.now() : 0;
+        }
       }
       // Non-fatal: monitors table may not exist yet.
       let monRows = [];
@@ -338,7 +351,7 @@ export async function initDb() {
         });
       }
       console.log(
-        `[db] Hydrated ${Object.keys(_users).length} users · ${Object.keys(_lb).length} providers · ${vRows?.length || 0} verified domains · ${runRows?.length || 0} agent runs · ${monRows?.length || 0} monitors from Supabase`,
+        `[db] Hydrated ${Object.keys(_users).length} users · ${Object.keys(_lb).length} providers · ${vRows?.length || 0} verified domains · ${Object.values(_runs).reduce((n, list) => n + list.length, 0)} agent runs · ${monRows?.length || 0} monitors from Supabase`,
       );
     } catch (e) {
       console.error('[db] Supabase hydration FAILED — server cannot start safely:', e.message);

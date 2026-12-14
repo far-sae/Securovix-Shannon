@@ -15,6 +15,7 @@
 //
 // Pure: state in, state out. Every pattern is linear (bounded gaps, no nested unbounded repeats).
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { MITRE, RULES, SEVERITY_RANK, mitreFor } from './catalog.mjs';
 
 const MIN = 60_000;
@@ -967,6 +968,60 @@ export function emptyHostState() {
   return { renames: [], entropy: [], seen: [] };
 }
 
+// Learn per machine, separately for each service. Repeated connections in the same day
+// cannot establish familiarity. Keep a hard ceiling even for familiar destinations.
+const services = new Map([
+  [22, 'SSH'],
+  [445, 'SMB'],
+  [3389, 'RDP'],
+  [5985, 'WinRM'],
+  [5986, 'WinRM TLS'],
+]);
+function observeConnection(host, event, raise) {
+  const { ip, port } = event.detail || {};
+  if (typeof ip !== 'string' || !isIP(ip) || !services.has(port)) return;
+  const address = isIP(ip) === 6 ? new URL(`http://[${ip.split('%')[0]}]`).hostname : ip;
+  host.network ||= { peers: [], recent: [], alerts: {} };
+  const net = host.network;
+  const at = event.at;
+  if (at < net.last) return;
+  net.last = at;
+  const day = 24 * 60 * MIN;
+  const key = digest(address);
+  net.peers = net.peers.filter((p) => at - p.last < 30 * day);
+  const known = net.peers.find((p) => p.key === key && p.port === port);
+  const familiar = known?.days >= 3;
+  // The agent reports every open connection again once an hour. A peer seen in the last two hours
+  // is a session that was already open: it keeps Guard's knowledge fresh but is not a new connection
+  // and never counts towards a burst (eight ordinary file shares must not alert every hour).
+  const continuing = !!known && at - known.last < 2 * 60 * MIN;
+  if (known) {
+    if (Math.floor(at / day) > Math.floor(known.last / day)) known.days = Math.min(3, known.days + 1);
+    known.last = at;
+  } else {
+    net.peers.push({ key, port, last: at, days: 1 });
+    if (net.peers.length > 256) net.peers.shift();
+  }
+  if (continuing) return;
+  net.recent = net.recent.filter((p) => at - p.at < 5 * MIN && !(p.key === key && p.port === port));
+  net.recent.push({ key, port, at, familiar });
+  if (net.recent.length > 256) net.recent.shift();
+  const recent = net.recent.filter((p) => p.port === port);
+  const unusual = recent.filter((p) => !p.familiar).length;
+  if (unusual >= 4 || recent.length >= 8) {
+    if (!net.alerts[port] || at - net.alerts[port] >= 5 * MIN) {
+      net.alerts[port] = at;
+      raise('network-spread', event, {
+        key: `${port}|${at}`,
+        severity: 'high',
+        mitre: port === 445 ? ['T1021_2'] : port === 3389 ? ['T1021_1'] : [],
+        explanation: `${event.host.name || 'This machine'} had established ${services.get(port)} connections to ${recent.length} addresses in five minutes. ${unusual} were unfamiliar. Latest destination ${address}:${port}. Check for scheduled administration or backups before isolating this machine.`,
+        context: { ip: address, port, destinations: recent.length, unusual, path: null },
+      });
+    }
+  }
+}
+
 function trim(list, now, window) {
   while (list.length && list[0][0] < now - window) list.shift();
   if (list.length > 5000) list.splice(0, list.length - 5000);
@@ -1089,6 +1144,9 @@ export function detectEndpoint(events, state) {
     }
 
     switch (event.type) {
+      case 'net.connect':
+        if (state.watchNetwork !== false) observeConnection(host, event, raise);
+        break;
       case 'process.start': {
         // Hidden PowerShell is decoded first, and every rule below reads the decoded text too:
         // "vssadmin delete shadows" is the same act whether typed or base64-encoded.

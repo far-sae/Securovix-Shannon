@@ -15,6 +15,7 @@ pub fn start_monitors(shared: &Arc<Shared>) -> Vec<std::thread::JoinHandle<()>> 
     for (name, f) in [
         ("procmon", crate::procmon::run as fn(Arc<Shared>)),
         ("filemon", crate::filemon::run as fn(Arc<Shared>)),
+        ("network", crate::network::run as fn(Arc<Shared>)),
         ("persistence", crate::persistence::run as fn(Arc<Shared>)),
         ("winlog", crate::winlog::run as fn(Arc<Shared>)),
     ] {
@@ -35,6 +36,7 @@ fn own_stats(sys: &mut System, shared: &Shared) -> Value {
         "memoryMb": mem,
         "queued": shared.queue.len(),
         "sysmon": shared.sysmon.load(Ordering::Relaxed),
+        "network": shared.network.load(Ordering::Relaxed),
         "watched": *shared.watched.lock().unwrap(),
     })
 }

@@ -256,6 +256,12 @@ export const RULES = Object.freeze({
     mitre: ['T1021_2'],
     actions: ['isolate-host', 'kill-process'],
   },
+  'network-spread': {
+    title: 'Unusual number of remote connections',
+    kind: 'lateral',
+    mitre: ['T1021_2', 'T1021_1'],
+    actions: [],
+  },
   'rdp-spread': {
     title: 'One address signing in to many machines over RDP',
     kind: 'lateral',

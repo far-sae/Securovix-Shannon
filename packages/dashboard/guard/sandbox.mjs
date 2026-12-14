@@ -8,7 +8,58 @@
 // The verdict is a logistic regression over features of the report. It ships with hand-set
 // starting weights (DEFAULT_WEIGHTS); fitWeights() retrains them on your own labelled reports and
 // evaluate() reports accuracy, so the ">95% on a test malware set" goal is measured, not assumed.
+import { createHash } from 'node:crypto';
+import { publicOriginAllowed } from '../public-address.mjs';
 import { requestJson } from './http.mjs';
+
+// This check is only admission control. CAPE must separately restrict guest egress,
+// including redirects and DNS changes. The dashboard never visits the target.
+export async function sandboxUrl(value, allowed = publicOriginAllowed) {
+  const invalid = () =>
+    Object.assign(new Error('Enter a public HTTP or HTTPS link without credentials or custom ports.'), { status: 400 });
+  if (typeof value !== 'string' || value.length > 2048 || !/^https?:\/\//i.test(value) || /[\s\\]/.test(value))
+    throw invalid();
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid();
+  }
+  if (
+    url.username ||
+    url.password ||
+    url.port ||
+    !url.hostname.includes('.') ||
+    /\.(?:internal|localhost|local|lan|home|corp)\.?$/i.test(url.hostname) ||
+    !(await allowed(url))
+  )
+    throw invalid();
+  return url;
+}
+
+// Missing telemetry, API errors and mismatched tasks must never clear a sample.
+export function usableReport(report, sample) {
+  if (!report || report.error || (report.info?.id != null && String(report.info.id) !== String(sample.taskId)))
+    return false;
+  if (report.target?.file?.sha256 && sample.kind !== 'url' && report.target.file.sha256.toLowerCase() !== sample.sha256)
+    return false;
+  if (report.target?.category && report.target.category !== (sample.kind || 'file')) return false;
+  if (
+    sample.kind === 'url' &&
+    report.target?.url &&
+    createHash('sha256').update(String(report.target.url)).digest('hex') !== sample.sha256
+  )
+    return false;
+  if (!Array.isArray(report.signatures) || report.signatures.some((s) => !s || typeof s.name !== 'string'))
+    return false;
+  if (!Number.isFinite(Number(report.malscore ?? 0))) return false;
+  return (
+    report.signatures.length > 0 ||
+    [report.behavior?.processes, report.network?.http, report.network?.hosts].some(
+      (values) => Array.isArray(values) && values.length > 0,
+    )
+  );
+}
 
 export const FEATURES = Object.freeze([
   'malscore',
@@ -75,7 +126,7 @@ export function extractFeatures(report = {}) {
         .find(Boolean) ||
       '',
   ).trim();
-  const payloads = list(report.CAPE?.payloads || report.CAPE);
+  const payloads = list(report.CAPE?.payloads || (Array.isArray(report.CAPE) ? report.CAPE : []));
   const has = (re) => (re.test(text) ? 1 : 0);
   const features = {
     malscore: cap(Number(report.malscore || 0) / 10),
@@ -130,7 +181,7 @@ export function score(features, weights = DEFAULT_WEIGHTS) {
 
 const REASON = {
   malscore: 'CAPE malscore is high',
-  sigHigh: 'several high-severity behaviour signatures',
+  sigHigh: 'high-severity behaviour signature',
   sigMedium: 'medium-severity behaviour signatures',
   ransomware: 'ransomware behaviour (mass file encryption)',
   injection: 'injects code into other processes',
@@ -152,7 +203,11 @@ export function classify(report, weights = DEFAULT_WEIGHTS) {
   const verdict =
     probability >= VERDICT_THRESHOLDS.malicious
       ? 'malicious'
-      : probability >= VERDICT_THRESHOLDS.suspicious
+      : probability >= VERDICT_THRESHOLDS.suspicious ||
+          extracted.features.sigHigh ||
+          extracted.features.yara ||
+          extracted.family ||
+          extracted.features.malscore >= 0.7
         ? 'suspicious'
         : 'clean';
   return {
@@ -214,7 +269,12 @@ export function evaluate(samples, weights = DEFAULT_WEIGHTS, threshold = VERDICT
 export function capeConfig(env = process.env) {
   const url = String(env.SHANNON_CAPE_URL || '').replace(/\/+$/, '');
   return url
-    ? { url, token: String(env.SHANNON_CAPE_TOKEN || ''), timeoutSec: Number(env.SHANNON_CAPE_TIMEOUT_SEC || 180) }
+    ? {
+        url,
+        token: String(env.SHANNON_CAPE_TOKEN || ''),
+        timeoutSec: Number(env.SHANNON_CAPE_TIMEOUT_SEC || 180),
+        urls: env.SHANNON_CAPE_URL_ANALYSIS === '1',
+      }
     : null;
 }
 
@@ -222,28 +282,35 @@ export function createCapeClient({ config = capeConfig(), fetchImpl = fetch } = 
   const headers = () => (config?.token ? { authorization: `Token ${config.token}` } : {});
   return {
     configured: () => !!config,
-    async submit({ bytes, filename }) {
+    urlsEnabled: () => !!config?.urls,
+    async submit({ bytes, filename, url }) {
       if (!config) throw new Error('No sandbox is configured (SHANNON_CAPE_URL).');
       const form = new FormData();
-      form.append('file', new Blob([bytes]), filename || 'sample.bin');
+      if (url) {
+        if (!config.urls) throw new Error('Link analysis is disabled.');
+        form.append('url', url);
+      } else form.append('file', new Blob([bytes]), filename || 'sample.bin');
       form.append('timeout', String(config.timeoutSec));
-      const response = await fetchImpl(`${config.url}/apiv2/tasks/create/file/`, {
+      const response = await fetchImpl(`${config.url}/apiv2/tasks/create/${url ? 'url' : 'file'}/`, {
         method: 'POST',
+        redirect: 'error',
         headers: headers(),
         body: form,
         signal: AbortSignal.timeout(120_000),
       });
       const json = await response.json().catch(() => null);
       const taskId = json?.data?.task_ids?.[0] ?? json?.task_id ?? null;
-      if (!response.ok || json?.error || taskId == null)
-        throw new Error(`Sandbox refused the file: ${json?.error_value || json?.message || response.status}`);
+      const refused = Array.isArray(json?.error) ? json.error.length > 0 : json?.error;
+      if (!response.ok || refused || !/^[1-9]\d*$/.test(String(taskId)))
+        throw new Error(`Sandbox refused the submission (HTTP ${response.status}).`);
       return taskId;
     },
     async status(taskId) {
       const json = await requestJson(fetchImpl, `${config.url}/apiv2/tasks/status/${encodeURIComponent(taskId)}/`, {
         headers: headers(),
       });
-      return String(json?.data ?? json?.status ?? 'unknown');
+      if (json?.error) throw new Error('Sandbox status unavailable.');
+      return String(json?.data?.status ?? json?.data ?? json?.status ?? 'unknown');
     },
     async report(taskId) {
       const json = await requestJson(fetchImpl, `${config.url}/apiv2/tasks/get/report/${encodeURIComponent(taskId)}/`, {

@@ -180,6 +180,7 @@ export function createGuardEngine({
     // A mail connector judges look-alikes and spoofing against every company domain, not just its own.
     const collected = await provider.collect(connection, secret, {
       state: connection.state || {},
+      indicators: connection.provider === 'imap' ? await agents?.indicators?.(connection.orgId) : undefined,
       now: now(),
       orgDomains: [...orgDomains],
     });
@@ -729,6 +730,7 @@ export function publicConnection(connection) {
   return {
     ...rest,
     hasSecret: !!secretEnc,
+    ...(connection.provider === 'imap' ? { checked: state?.checked || 0 } : {}),
     label: PROVIDERS[connection.provider]?.label || connection.provider,
     actions: PROVIDERS[connection.provider]?.actions?.filter((a) => !ACTIONS[a]?.internal) || [],
     pendingScenarios: state?.sim?.pending?.length || 0,

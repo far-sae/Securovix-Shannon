@@ -89,6 +89,7 @@ export async function readMessage(source) {
     html: typeof mail.html === 'string' ? mail.html.slice(0, 500_000) : '',
     authResults: authLine ? authLine.line.replace(/^authentication-results:\s*/i, '') : '',
     attachments: (mail.attachments || []).map((a) => ({
+      sha256: a.content?.length ? createHash('sha256').update(a.content).digest('hex') : null,
       filename: a.filename || '',
       contentType: a.contentType || '',
     })),
@@ -172,7 +173,7 @@ export function createImapProvider({ clientFactory = (options) => new ImapFlow(o
       return { ok: checks.length > 0 && checks.every((c) => c.ok), checks, domains: connection.config.domains || [] };
     },
 
-    async collect(connection, secret, { state = {}, now = Date.now(), orgDomains = [] } = {}) {
+    async collect(connection, secret, { state = {}, now = Date.now(), orgDomains = [], indicators } = {}) {
       const { config } = connection;
       // Look-alikes and spoofing are judged against every company domain, not just this mailbox's.
       const domains = [...new Set([...(config.domains || []), ...orgDomains].map((x) => String(x).toLowerCase()))];
@@ -207,7 +208,7 @@ export function createImapProvider({ clientFactory = (options) => new ImapFlow(o
           state.checked = (state.checked || 0) + 1;
           try {
             const mail = await readMessage(message.source || Buffer.alloc(0));
-            const verdict = analyzeEmail({ ...mail, orgDomains: domains });
+            const verdict = analyzeEmail({ ...mail, orgDomains: domains, indicators });
             if (!ALERT_RISKS.has(verdict.risk)) continue;
             const at = new Date(message.internalDate || now).getTime() || now;
             events.push({

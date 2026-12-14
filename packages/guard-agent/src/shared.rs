@@ -13,6 +13,7 @@ pub struct Shared {
     /// Set when something urgent was queued (ransomware): the main loop flushes at once.
     pub urgent: AtomicBool,
     pub sysmon: AtomicBool,
+    pub network: AtomicBool,
     pub canaries: Mutex<HashSet<std::path::PathBuf>>,
     pub watched: Mutex<usize>,
     pub submitted: Mutex<HashSet<String>>,
@@ -31,6 +32,7 @@ impl Shared {
             stop: AtomicBool::new(false),
             urgent: AtomicBool::new(false),
             sysmon: AtomicBool::new(false),
+            network: AtomicBool::new(false),
             canaries: Mutex::new(HashSet::new()),
             watched: Mutex::new(0),
             submitted: Mutex::new(HashSet::new()),

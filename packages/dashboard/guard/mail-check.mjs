@@ -3,7 +3,49 @@
 //
 // It adds what only an email has (sender authentication, the From and Reply-To addresses, links
 // and attachments) to the text checks Personal Shield already runs on pasted messages.
+import { createHash } from 'node:crypto';
 import { analyzePersonalThreat } from '../personal-shield.mjs';
+
+// Exact URL matches only. Never visit a destination or keep the signed URL as evidence.
+export function knownLink(text, html, links) {
+  if (!links?.size) return null;
+  const source = `${String(text || '').slice(0, 20000)}\n${String(html || '').slice(0, 500000)}`;
+  for (const match of source.matchAll(/https?:\/\/[^\s"'<>]+/gi)) {
+    if (match[0].length > 4096) continue;
+    try {
+      const url = new URL(match[0].replace(/&amp;/gi, '&'));
+      if (links.has(createHash('sha256').update(url.href).digest('hex'))) return url.hostname;
+    } catch {}
+  }
+  return null;
+}
+
+/** An <input> whose own type attribute is "password" (not data-type, not text inside a value). */
+export function hasPasswordField(html) {
+  for (const tag of String(html || '')
+    .slice(0, 500_000)
+    .matchAll(/<input\b([^>]{0,1000})>/gi)) {
+    for (const attr of tag[1].matchAll(/(?:^|\s)([^\s"'=<>/]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/g)) {
+      if (attr[1].toLowerCase() !== 'type') continue;
+      if (
+        attr[2]
+          .replace(/^["']|["']$/g, '')
+          .trim()
+          .toLowerCase() === 'password'
+      )
+        return true;
+      break; // the first type attribute is the one a browser uses
+    }
+  }
+  return false;
+}
+
+/** The form Personal Shield and the sandbox use for a link typed without a scheme. */
+export function linkForLookup(link) {
+  const value = String(link || '').trim();
+  if (!value) return '';
+  return /^[a-z][a-z0-9+.-]*:/i.test(value) ? value : `https://${value}`;
+}
 
 const RISK = (score) => (score >= 70 ? 'critical' : score >= 45 ? 'high' : score >= 20 ? 'medium' : 'low');
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
@@ -158,6 +200,7 @@ export function analyzeEmail({
   html = '',
   authResults = '',
   attachments = [],
+  indicators,
   orgDomains = [],
 } = {}) {
   const base = analyzePersonalThreat({ message: `${subject}\n\n${text}`.slice(0, 20_000) });
@@ -172,6 +215,26 @@ export function analyzeEmail({
     score += weight;
     findings.push({ id, title, severity, evidence: String(evidence || '').slice(0, 160), explanation });
   };
+
+  const hit = knownLink(text, html, indicators?.links);
+  if (hit)
+    add(
+      'malicious-link',
+      'Link identified by your sandbox',
+      'critical',
+      90,
+      hit,
+      'This exact address matches a malicious link previously analysed for your organization.',
+    );
+  if (hasPasswordField(html))
+    add(
+      'password-form',
+      'Password field inside the message',
+      'high',
+      50,
+      'HTML password field',
+      'This message contains a form asking for a password. Use your usual sign-in page instead.',
+    );
 
   const sender = String(fromAddress || '').toLowerCase();
   const senderDomain = addressDomain(sender);
@@ -286,6 +349,15 @@ export function analyzeEmail({
     );
 
   for (const file of attachments || []) {
+    if (file?.sha256 && indicators?.map?.has(file.sha256))
+      add(
+        'malicious-attachment',
+        'Known malicious attachment',
+        'critical',
+        90,
+        file.filename || file.sha256,
+        'The attachment matches a malicious SHA-256 fingerprint in Guard.',
+      );
     const name = String(file?.filename || '')
       .trim()
       .toLowerCase();
