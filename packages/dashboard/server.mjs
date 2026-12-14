@@ -238,6 +238,7 @@ import { createGuardEngine } from './guard/engine.mjs';
 import { createGoogleProvider } from './guard/google.mjs';
 import { createImapProvider } from './guard/imap.mjs';
 import { loadBadIps } from './guard/intel.mjs';
+import { knownLink } from './guard/mail-check.mjs';
 import { createMicrosoftProvider } from './guard/microsoft.mjs';
 import { registerGuardRoutes } from './guard/routes.mjs';
 import { createCapeClient } from './guard/sandbox.mjs';
@@ -2997,7 +2998,7 @@ app.get('/api/team/:orgId/usage', async (req, res) => {
 // Personal Security Shield — deterministic, read-only triage for suspicious messages and links.
 // Submitted content is processed in memory, is not persisted, is never fetched, and never becomes
 // an instruction to an AI model or external tool.
-app.post('/api/personal-shield/analyze', (req, res) => {
+app.post('/api/personal-shield/analyze', async (req, res) => {
   const ctx = requirePermission(req, res, 'scans.read');
   if (!ctx) return;
   if (limited(req, res, `personal-shield:${ctx.user.id}`, 60, 60 * 60 * 1000)) return;
@@ -3006,7 +3007,13 @@ app.post('/api/personal-shield/analyze', (req, res) => {
   if (!message.trim() && !link.trim()) return res.status(400).json({ error: 'Paste a suspicious message or link.' });
   if (message.length > 20_000 || link.length > 2_048)
     return res.status(413).json({ error: 'Submitted content is too large.' });
-  const result = analyzePersonalThreat({ message, link });
+  const indicators = await guardEndpoints.indicators(ctx.org.id).catch(() => null);
+  const result = analyzePersonalThreat({
+    message,
+    link,
+    knownMaliciousHost: knownLink(message, link, indicators?.links),
+  });
+  result.indicatorsAvailable = !!indicators;
   audit(ctx, 'personal_shield.analyzed', 'personal-threat', null, {
     risk: result.risk,
     score: result.score,
@@ -8210,7 +8217,7 @@ app.get('/api/defender/:id/events', (req, res) => {
   });
 });
 
-export async function startDashboard({ port = PORT, scheduleMonitors = true } = {}) {
+export async function startDashboard({ port = PORT, host, scheduleMonitors = true } = {}) {
   try {
     await initDb();
   } catch (e) {
@@ -8218,7 +8225,7 @@ export async function startDashboard({ port = PORT, scheduleMonitors = true } = 
     throw e;
   }
   const server = await new Promise((resolveServer, reject) => {
-    const candidate = app.listen(port, (error) => {
+    const candidate = app.listen(port, host, (error) => {
       if (error) return reject(error);
       const address = candidate.address();
       const boundPort = address && typeof address === 'object' ? address.port : port;

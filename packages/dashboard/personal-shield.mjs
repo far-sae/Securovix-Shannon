@@ -41,7 +41,7 @@ function parsedUrls(message, supplied) {
   });
 }
 
-export function analyzePersonalThreat({ message = '', link = '' } = {}) {
+export function analyzePersonalThreat({ message = '', link = '', knownMaliciousHost = null } = {}) {
   const text = String(message || '').slice(0, 20_000);
   const findings = [];
   const seen = new Set();
@@ -54,6 +54,15 @@ export function analyzePersonalThreat({ message = '', link = '' } = {}) {
     findings.push({ id, title, severity, evidence: snippet(evidence), explanation });
   };
 
+  if (knownMaliciousHost)
+    add({
+      id: 'malicious-link',
+      title: 'Known malicious link',
+      severity: 'critical',
+      weight: 90,
+      evidence: knownMaliciousHost,
+      explanation: 'This exact address matches a malicious link previously analysed for your organization.',
+    });
   const credentialEvidence = evidenceFor(
     text,
     /(?<!do not )(?<!never )(?:send|share|provide|enter|confirm|verify|reply with|paste|upload).{0,45}(?:password|passcode|one[- ]?time code|otp|mfa code|verification code|recovery code|seed phrase|private key|api key)|(?:password|passcode|one[- ]?time code|otp|mfa code|verification code|recovery code|seed phrase|private key|api key).{0,35}(?:is required|is needed|now|here|to continue|to unlock)/i,

@@ -18,7 +18,7 @@ import {
   staleAgentAlerts,
   stoppedAgentAlert,
 } from './endpoint-detect.mjs';
-import { classify } from './sandbox.mjs';
+import { classify, sandboxUrl, usableReport } from './sandbox.mjs';
 
 const MIN = 60_000;
 // An install command (it carries the enrolment token) works for a day. It ends up in shell history
@@ -82,6 +82,7 @@ export function defaultPolicy({ sandbox = false } = {}) {
     quarantineKnownMalware: true,
     autoSubmitExecutables: sandbox,
     useSysmon: true,
+    watchNetwork: true,
   };
 }
 
@@ -222,20 +223,43 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
     return hashCache;
   }
 
+  // Analyst submissions teach only this organization. Keep URL fingerprints
+  // separate from the file list delivered to agents.
+  async function indicators(orgId) {
+    const shared = await knownHashes();
+    const record = await endpointRecord(orgId);
+    return mergeIndicators(shared, record);
+  }
+
+  function mergeIndicators(shared, record) {
+    const map = new Map(shared.map);
+    const links = new Set();
+    for (const entry of record.org.manual || []) {
+      if (entry.kind === 'url') links.add(entry.sha256);
+      else map.set(entry.sha256, { source: 'Organization sandbox' });
+    }
+    const list = [...map.keys()];
+    const version =
+      list.length === shared.list.length ? shared.version : Number.parseInt(sha256(list.join('')).slice(0, 12), 16);
+    return { map, links, list, version };
+  }
+
   // ----- enrollment and authentication -----
 
   async function createEnrollToken(orgId) {
-    const raw = secret();
-    const token = `svxe_${orgId}.${raw}`;
-    const record = await endpointRecord(orgId);
-    await store.endpoint.save({
-      ...record,
-      enrollHash: sha256(raw),
-      enrollHint: `svxe_…${raw.slice(-6)}`,
-      enrollCreatedAt: now(),
-      updatedAt: now(),
+    return withLock(orgId, async () => {
+      const raw = secret();
+      const token = `svxe_${orgId}.${raw}`;
+      const record = await endpointRecord(orgId);
+      await store.endpoint.save({
+        ...record,
+        enrollHash: sha256(raw),
+        enrollHint: `svxe_…${raw.slice(-6)}`,
+        enrollCreatedAt: now(),
+        updatedAt: now(),
+      });
+      return { token, expiresAt: now() + ENROLL_TOKEN_TTL_MS };
     });
-    return { token, expiresAt: now() + ENROLL_TOKEN_TTL_MS };
   }
 
   async function enroll(body = {}, ip = null) {
@@ -332,6 +356,7 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
               memoryMb: Number(body.stats.memoryMb) || 0,
               queued: Number(body.stats.queued) || 0,
               sysmon: !!body.stats.sysmon,
+              network: body.stats.network === true,
               watched: Number(body.stats.watched) || 0,
             }
           : agent.stats,
@@ -345,7 +370,7 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
     for (const command of queued) await store.commands.save({ ...command, status: 'sent', sentAt: now() });
     const record = await endpointRecord(agent.orgId);
     if (record.hosts[agent.id]?.pendingStop) await settleStop(updated, body);
-    const hashes = await knownHashes();
+    const hashes = mergeIndicators(await knownHashes(), record);
     return {
       serverTime: now(),
       backOnline: wasStale,
@@ -385,12 +410,13 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
     if (!clean.length) return { accepted: 0, alerts: 0 };
     const alerts = await withLock(agent.orgId, async () => {
       const record = await endpointRecord(agent.orgId);
-      const hashes = await knownHashes();
+      const hashes = mergeIndicators(await knownHashes(), record);
       const result = detectEndpoint(clean, {
         orgId: agent.orgId,
         hosts: record.hosts,
         org: record.org,
         hashes: hashes.map,
+        watchNetwork: record.policy.watchNetwork,
         allow: record.policy.allow || [],
       });
       for (const host of Object.values(result.hosts))
@@ -457,20 +483,35 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
 
   // ----- sandbox -----
 
-  async function uploadSample(agent, { bytes, filename, claimedSha, commandId }) {
-    if (!bytes?.length) throw Object.assign(new Error('Empty file.'), { status: 400 });
-    if (bytes.length > MAX_SAMPLE_BYTES) throw Object.assign(new Error('File is larger than 32 MB.'), { status: 413 });
-    const digest = sha256(bytes);
+  async function submitManual(orgId, input) {
+    if (!cape.configured()) throw Object.assign(new Error('CAPE is not configured.'), { status: 503 });
+    if (Object.hasOwn(input, 'url')) {
+      if (!cape.urlsEnabled()) throw Object.assign(new Error('CAPE link analysis is disabled.'), { status: 503 });
+      const url = await sandboxUrl(input.url);
+      return uploadSample({ orgId }, { link: url.href, filename: url.hostname });
+    }
+    return uploadSample({ orgId }, input);
+  }
+
+  async function uploadSample(agent, { bytes, filename, claimedSha, commandId, link }) {
+    if (!link && !bytes?.length) throw Object.assign(new Error('Empty file.'), { status: 400 });
+    if (bytes?.length > MAX_SAMPLE_BYTES) throw Object.assign(new Error('File is larger than 32 MB.'), { status: 413 });
+    const digest = sha256(link || bytes);
     if (claimedSha && claimedSha.toLowerCase() !== digest)
       throw Object.assign(new Error('The file does not match its SHA-256.'), { status: 400 });
     const base = {
       id: `gsm_${randomUUID().replaceAll('-', '').slice(0, 20)}`,
       orgId: agent.orgId,
-      agentId: agent.id,
-      hostname: agent.hostname,
+      kind: link ? 'url' : 'file',
+      agentId: agent.id || null,
+      hostname: agent.hostname || null,
       sha256: digest,
-      filename: str(filename, 260),
-      size: bytes.length,
+      filename:
+        str(filename, 260)
+          ?.split(/[\\/]/)
+          .pop()
+          ?.replace(/\p{Cc}/gu, '') || 'sample.bin',
+      size: bytes?.length ?? null,
       commandId: commandId || null,
       taskId: null,
       verdict: null,
@@ -482,7 +523,7 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
       createdAt: now(),
       updatedAt: now(),
     };
-    const known = await store.hashes.get(digest);
+    const known = link ? null : await store.hashes.get(digest);
     let sample;
     if (known)
       sample = {
@@ -501,13 +542,17 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
       };
     else {
       try {
-        sample = { ...base, status: 'analyzing', taskId: String(await cape.submit({ bytes, filename })) };
+        sample = {
+          ...base,
+          status: 'analyzing',
+          taskId: String(await cape.submit({ bytes, filename: base.filename, url: link })),
+        };
       } catch (error) {
         sample = { ...base, status: 'failed', error: str(error.message, 500) };
       }
     }
     await store.samples.save(sample);
-    if (sample.verdict === 'malicious') await raiseSampleAlert(sample);
+    if (sample.agentId && sample.verdict === 'malicious') await raiseSampleAlert(sample);
     return sample;
   }
 
@@ -550,20 +595,40 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
           continue;
         }
         if (status !== 'reported') continue;
-        const verdict = classify(await cape.report(sample.taskId));
+        const report = await cape.report(sample.taskId);
+        if (!usableReport(report, sample)) {
+          await store.samples.save({
+            ...sample,
+            status: 'failed',
+            error: 'No matching behaviour report. Analysis inconclusive.',
+            updatedAt: now(),
+          });
+          continue;
+        }
+        const verdict = classify(report);
         const done = {
           ...sample,
+          error: null,
           status: 'done',
           verdict: verdict.verdict,
           score: verdict.score,
           family: verdict.family,
           reasons: verdict.reasons,
-          signatures: verdict.signatures.slice(0, 10),
+          signatures: verdict.signatures
+            .slice(0, 10)
+            .map((s) =>
+              sample.kind === 'url' ? { ...s, name: s.name.replace(/https?:\/\/\S+/gi, '[link]'), description: '' } : s,
+            ),
           updatedAt: now(),
         };
-        await store.samples.save(done);
-        finished += 1;
-        if (verdict.verdict === 'malicious') {
+        if (verdict.verdict === 'malicious' && !sample.agentId) {
+          await withLock(sample.orgId, async () => {
+            const record = await endpointRecord(sample.orgId);
+            const kept = (record.org.manual || []).filter((x) => x.sha256 !== sample.sha256 || x.kind !== sample.kind);
+            record.org.manual = [...kept, { sha256: sample.sha256, kind: sample.kind }].slice(-500);
+            await store.endpoint.save({ ...record, updatedAt: now() });
+          });
+        } else if (verdict.verdict === 'malicious' && sample.kind !== 'url') {
           await store.hashes.save({
             id: sample.sha256,
             verdict: 'malicious',
@@ -575,8 +640,14 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
           await knownHashes(true);
           await raiseSampleAlert(done);
         }
+        await store.samples.save(done);
+        finished += 1;
       } catch (error) {
-        await store.samples.save({ ...sample, error: str(error.message, 500), updatedAt: now() });
+        await store.samples.save({
+          ...sample,
+          error: 'Could not finish analysis. Guard will retry.',
+          updatedAt: now(),
+        });
       }
     }
     return finished;
@@ -646,7 +717,7 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
       store.agents.list({ orgId }, { orderBy: 'lastSeenAt', limit: 500 }),
       store.samples.list({ orgId }, { limit: 50 }),
     ]);
-    const hashes = await knownHashes();
+    const hashes = mergeIndicators(await knownHashes(), record);
     return {
       agents: agents
         .filter((a) => a.status !== 'retired')
@@ -655,6 +726,9 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
           const view = publicAgent(a, now());
           return {
             ...view,
+            familiarPeers: (record.hosts[a.id]?.network?.peers || []).filter(
+              (p) => p.days >= 3 && now() - p.last < 30 * 24 * HOUR,
+            ).length,
             expectOnline: expectsOnline(a, record.policy.expectOnline),
             offlineReason: !view.online && said && said.at >= (a.lastSeenAt || 0) - 2 * MIN ? said.reason : null,
           };
@@ -663,21 +737,27 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
       policy: record.policy,
       expected: [...(record.org.trusted || [])].sort((a, b) => b.at - a.at),
       samples,
-      sandbox: { configured: cape.configured(), knownMaliciousHashes: hashes.list.length },
+      sandbox: {
+        configured: cape.configured(),
+        urls: !!cape.urlsEnabled?.(),
+        knownMaliciousHashes: hashes.list.length,
+      },
       server: publicUrl(),
     };
   }
 
   async function savePolicy(orgId, patch) {
-    const record = await endpointRecord(orgId);
-    const policy = {
-      ...record.policy,
-      ...patch,
-      ransomware: { ...record.policy.ransomware, ...(patch.ransomware || {}) },
-      version: record.policy.version + 1,
-    };
-    await store.endpoint.save({ ...record, policy, updatedAt: now() });
-    return policy;
+    return withLock(orgId, async () => {
+      const record = await endpointRecord(orgId);
+      const policy = {
+        ...record.policy,
+        ...patch,
+        ransomware: { ...record.policy.ransomware, ...(patch.ransomware || {}) },
+        version: record.policy.version + 1,
+      };
+      await store.endpoint.save({ ...record, policy, updatedAt: now() });
+      return policy;
+    });
   }
 
   // Commands and files the organization marked as expected, by fingerprint. Detection skips them
@@ -710,12 +790,14 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
 
   // Whether a machine going quiet should raise an alert. Servers default to yes, PCs to no.
   async function setExpectOnline(orgId, agentId, value) {
-    const agent = await store.agents.get(String(agentId || ''));
-    if (!agent || agent.orgId !== orgId) throw Object.assign(new Error('Machine not found.'), { status: 404 });
-    const record = await endpointRecord(orgId);
-    const expectOnline = { ...(record.policy.expectOnline || {}), [agent.id]: !!value };
-    await store.endpoint.save({ ...record, policy: { ...record.policy, expectOnline }, updatedAt: now() });
-    return expectsOnline(agent, expectOnline);
+    return withLock(orgId, async () => {
+      const agent = await store.agents.get(String(agentId || ''));
+      if (!agent || agent.orgId !== orgId) throw Object.assign(new Error('Machine not found.'), { status: 404 });
+      const record = await endpointRecord(orgId);
+      const expectOnline = { ...(record.policy.expectOnline || {}), [agent.id]: !!value };
+      await store.endpoint.save({ ...record, policy: { ...record.policy, expectOnline }, updatedAt: now() });
+      return expectsOnline(agent, expectOnline);
+    });
   }
 
   async function retire(orgId, agentId) {
@@ -734,6 +816,12 @@ export function createEndpointService({ store, engine, cape, now = () => Date.no
     queueCommand,
     commandResult,
     uploadSample,
+    submitManual,
+    indicators,
+    sample: async (orgId, id) => {
+      const row = await store.samples.get(id);
+      return row?.orgId === orgId ? row : null;
+    },
     pollSamples,
     cycle,
     overview,

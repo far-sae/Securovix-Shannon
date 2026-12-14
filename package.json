@@ -15,6 +15,7 @@
     "clean": "turbo run clean",
     "web": "node web/server.mjs",
     "dashboard": "node packages/dashboard/server.mjs",
+    "dashboard:office": "docker compose -f docker-compose.guard-av.yml up -d --pull always --wait --wait-timeout 120 && node scripts/office-dashboard.mjs",
     "dashboard:worker": "node packages/dashboard/worker.mjs",
     "smoke:production": "node scripts/production-smoke.mjs",
     "test:continuous-defense": "node --test ./continuous-defense.test.mjs",

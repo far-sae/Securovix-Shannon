@@ -1,0 +1,25 @@
+# Local dashboard. The scanner has no host file mounts or internet route.
+# Refresh the signature snapshot by pulling and recreating the container.
+name: shannon-guard-av
+services:
+  scanner:
+    image: clamav/clamav:stable
+    user: clamav
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,mode=1777
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 80
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        printf '%s\n' 'LocalSocket /tmp/clamd.sock' 'StreamMaxLength 32M' 'MaxFileSize 32M' 'MaxThreads 3' 'AlertExceedsMax yes' 'AlertEncrypted yes' > /tmp/clamd.conf
+        exec clamd --foreground --config-file=/tmp/clamd.conf
+    healthcheck:
+      test: ["CMD", "clamdscan", "--config-file=/tmp/clamd.conf", "--ping=1"]
+      interval: 30s
+      start_period: 60s
